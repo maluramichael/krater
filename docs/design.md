@@ -1,0 +1,77 @@
+# Design: krater
+
+Eine Ego-Shooter-Demo mit zerstörbarem Terrain im Retro-Look. Man läuft herum, ballert und sprengt Krater und Tunnel ins Gelände. Gegner, Story und Menüs gibt es nicht. Recherche zum Vorbild: [recherche-geomod.md](recherche-geomod.md).
+
+## Ziele
+
+- Jede Explosion verändert die Welt dauerhaft: Krater, Tunnel, abgesprengte Brocken, die herunterfallen.
+- Retro-Look: niedrige Renderauflösung, pixelige 64x64-Texturen mit Nearest-Filter, feste Palette, Nebel.
+- Läuft flüssig auf beast (RTX 3090, Windows) und baut auch auf dem Mac.
+- Eigene Engine in Rust, keine fertige Game-Engine.
+
+## Nicht-Ziele
+
+- Gegner, KI, Story, Multiplayer, Menüs, Speichern.
+- Moderne Grafik (PBR, Schatten-Maps, Lightmaps).
+- Vorgebrochene Gebäude im Stil von Geo-Mod 2.0: erst nach der Demo, siehe Backlog.
+
+## Technik
+
+| Teil | Wahl |
+|---|---|
+| Sprache | Rust (stable), ein Cargo-Workspace |
+| Fenster, Input | `winit` |
+| Rendering | `wgpu`, Shader in WGSL |
+| Mathe | `glam` |
+| Physik der Trümmer | `rapier3d` |
+| Audio | `kira` |
+| Parallelität | `rayon` |
+| Levelformat | `ron` plus `serde` |
+| Bilder | `image` (PNG lesen und schreiben) |
+
+Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, Downloads, Typosquatting), danach `cargo deny check`.
+
+## Welt
+
+- **SDF in Chunks.** Voxelgröße 0,25 m, Chunk 32x32x32 Voxel (8 m Kante). Pro Voxel ein Abstandswert (i8, quantisiert) und ein Material (u8). Chunks, die komplett Luft oder komplett massiv sind, speichern nur einen Wert.
+- **Meshing:** Surface Nets pro Chunk, flache Normalen pro Dreieck für den kantigen Look. Remesh nur betroffener Chunks, parallel mit rayon, mit Zeitbudget pro Frame.
+- **Materialien:** Fels, Geröll, Erde, Beton, Metall, Grundgestein. Jedes Material hat Härte (Kratergröße wird skaliert) und ein Flag `fest` (unzerstörbar, entspricht den Detail-Brushes von RF). Grundgestein am Kartenboden ist `fest` und begrenzt die Grabtiefe.
+- **Krater:** Grundform (Kugel oder abgeflachte Kugel) plus Rauschen, bei jedem Treffer zufällig rotiert. Abzug per `max(welt, -krater)`, `fest`-Voxel bleiben unberührt.
+- **Abgetrennte Inseln:** Nach einem Krater Flood-Fill über die betroffene Region. Teile ohne Verbindung zum Grundgestein werden aus dem SDF genommen, gemesht und als Rapier-Körper (konvexe Hülle) zu Trümmern.
+
+## Levelformat
+
+`maps/<name>.ron`: geordnete Brush-Liste wie im RF-Editor. Die Welt beginnt massiv (Grundmaterial der Karte), dann wird jeder Brush der Reihe nach verrechnet.
+
+- Brush: `op` (Air oder Solid), `form` (Box, Zylinder, Kugel, Keil, Kegel), Transform, Material, `fest`.
+- Dazu Entities: Spawnpunkt, Lichter (Punkt mit Farbe und Radius), Munitionskisten.
+- Laden heißt backen: Brush-Liste rein, SDF-Chunks raus. Das Backen ist deterministisch und getestet.
+
+## Renderer
+
+- Internes Ziel 480x270 (einstellbar), Nearest-Upscale aufs Fenster.
+- Texturen 64x64 als Texture-Array, Triplanar-Projektion nach Flächennormale (ausgeschnittenes Terrain hat keine UVs), eine Kachel auf 2 m, Nearest-Filter.
+- Feste Palette (64 Farben), Quantisierung im Post-Pass, optional Dithering.
+- Licht: Vertex-Licht aus wenigen Punktlichtern plus Umgebungslicht, Ambient Occlusion aus dem SDF. Linearer Nebel.
+- **Headless-Modus:** `krater --shot <map> --cam x,y,z,yaw,pitch --out bild.png` rendert offscreen ins Low-Res-Ziel und schreibt ein PNG. Das ist der Sichtnachweis für jede Karte, auch aus Sessions ohne Fenster.
+
+## Spieler und Waffen
+
+- Ego-Steuerung: Laufen, Springen, Ducken, Maus-Look. Kollision als Kapsel gegen das SDF.
+- Waffen:
+  - Sturmgewehr: Hitscan, Funken, kleine Kerben im Terrain.
+  - Raketenwerfer: Projektil, Krater etwa 2 m Radius, Splash, Rückstoß auf den Spieler.
+  - Haftladung: werfen, klebt, Fernzündung, Krater etwa 4 m.
+  - Bohrer: gräbt im Dauerbetrieb einen Tunnel vor dem Spieler.
+- Effekte: Partikel, Staub, Kamera-Wackeln, Lichtblitz, Sound.
+
+## Assets
+
+- Texturen kommen aus einem eigenen Generator (`tools/texgen`, Rust-Binary): prozedural, kachelbar, 64x64, auf die Palette reduziert, fester Seed. Ausgabe nach `assets/textures/`, dazu ein Übersichtsbild.
+- Waffen- und Kistenmodelle: Low-Poly, im Code aus Grundformen gebaut.
+- Sounds: prozedural erzeugt (sfxr-Stil), Ausgabe als WAV nach `assets/sounds/`.
+- Keine Assets aus Red Faction oder anderen Spielen.
+
+## Demo-Karte
+
+`maps/steinbruch.ron`: ein Steinbruch mit Felswänden, einem Betonbunker, Metallträgern (`fest`), Stollen im Fels, Kisten mit Munition. Etwa 96x32x96 m.
