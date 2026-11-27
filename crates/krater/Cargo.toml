@@ -1,0 +1,12 @@
+[package]
+name = "krater"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+krater-engine = { path = "../krater-engine" }
+
+[lints]
+workspace = true

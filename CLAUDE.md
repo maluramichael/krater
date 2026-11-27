@@ -9,6 +9,14 @@ Ego-Shooter-Demo mit zerstörbarem Terrain im Retro-Look, eigene Engine in Rust 
 - Remote: `git@vault:maluramichael/krater.git`, Branch `master`, direkt auf `master` arbeiten und pushen
 - Kanboard: Board krater, Karten mit Schlüssel `K-NN` im Titel
 
+## Aufbau
+
+- `crates/krater`: Binary (Start, CLI, `--shot`)
+- `crates/krater-engine`: Engine-Bibliothek, Eckwerte in `config.rs` (Voxel 0,25 m, Chunk 32, intern 480x270)
+- `tools/`: `gates.sh`, später `texgen` und `sfxgen` als Workspace-Binaries
+- `maps/`, `assets/`: Karten (RON), erzeugte Texturen und Sounds
+- `rust-version = "1.91"` (Stand beast), keine neueren Sprachfeatures nutzen
+
 ## Bauen und prüfen
 
 ```bash
