@@ -5,7 +5,7 @@ Ego-Shooter-Demo mit zerstörbarem Terrain im Retro-Look, eigene Engine in Rust 
 ## Orte
 
 - Mac: `~/development/projects/games/krater`
-- beast (Windows, RTX 3090): `C:/development/projects/krater`, Git Bash, Pfade immer mit `/`
+- beast (Windows, RTX 3090): `C:/development/projects/games/krater`, Git Bash, Pfade immer mit `/`
 - Remote: `git@vault:maluramichael/krater.git`, Branch `master`, direkt auf `master` arbeiten und pushen
 - Kanboard: Board krater, Karten mit Schlüssel `K-NN` im Titel
 
