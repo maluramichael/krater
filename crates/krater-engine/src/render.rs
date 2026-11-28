@@ -7,12 +7,16 @@
 //!    (`shaders/post.wgsl`). Das Ziel enthält danach exakt die sRGB-Bytes der Palette.
 //! 3. Blit aufs Fenster (oder in ein Offscreen-Ziel) mit Nearest-Filter.
 //!
+//! Dazu pro Bild [`FrameExtras`]: ein dynamisches Mesh im Weltpass (Projektile, Funken), ein Overlay-Mesh
+//! in einem eigenen Pass mit frischer Tiefe (Viewmodel, steckt nie in der Wand), das HUD als Bild, das
+//! der Post-Pass nach der Palette einblendet, und zusätzliche Punktlichter (Explosionsblitze).
+//!
 //! Der Renderer kennt kein Fenster. Fensterbetrieb und `--shot` nutzen denselben Weg.
 
 use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
-use crate::lighting::{Lighting, MAX_LIGHTS};
+use crate::lighting::{Lighting, MAX_LIGHTS, PointLight};
 use crate::mesh::{Mesh, Vertex};
 use bytemuck::{Pod, Zeroable};
 use glam::IVec3;
@@ -78,6 +82,19 @@ impl PostUniform {
             params: [if dither { 1.0 } else { 0.0 }, DITHER_SPREAD, 0.0, 0.0],
         }
     }
+}
+
+/// Was pro Bild zur Welt dazukommt.
+#[derive(Debug, Clone, Default)]
+pub struct FrameExtras {
+    /// In der Welt, von Wänden verdeckt.
+    pub dynamic: Mesh,
+    /// Vor allem anderen (Viewmodel).
+    pub overlay: Mesh,
+    /// HUD in interner Auflösung, Pixel mit Alpha über 0,5 überdecken das Bild. Farben aus der Palette.
+    pub hud: Option<image::RgbaImage>,
+    /// Zusätzliche Punktlichter zu denen der Szene.
+    pub lights: Vec<PointLight>,
 }
 
 /// Ein hochgeladenes Mesh (Chunk oder ganze Testszene).
@@ -213,6 +230,10 @@ pub struct SceneRenderer {
     meshes: HashMap<IVec3, GpuMesh>,
     lighting: Lighting,
     dither: bool,
+    dynamic: Option<GpuMesh>,
+    overlay: Option<GpuMesh>,
+    extra_lights: Vec<PointLight>,
+    hud_tex: wgpu::Texture,
 }
 
 impl SceneRenderer {
@@ -336,8 +357,11 @@ impl SceneRenderer {
             entries: &[
                 uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
                 texture_entry(1, wgpu::TextureViewDimension::D2, false),
+                texture_entry(2, wgpu::TextureViewDimension::D2, false),
             ],
         });
+        let hud_tex = target(device, "hud", res, FINAL_FORMAT, U::TEXTURE_BINDING | U::COPY_DST);
+        let hud_view = hud_tex.create_view(&Default::default());
         let post_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("post-bind"),
             layout: &post_layout,
@@ -349,6 +373,10 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&scene_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&hud_view),
                 },
             ],
         });
@@ -395,7 +423,65 @@ impl SceneRenderer {
             meshes: HashMap::new(),
             lighting: Lighting::outdoor(),
             dither: false,
+            dynamic: None,
+            overlay: None,
+            extra_lights: Vec::new(),
+            hud_tex,
         }
+    }
+
+    fn gpu_mesh(device: &wgpu::Device, mesh: &Mesh) -> Option<GpuMesh> {
+        if mesh.is_empty() {
+            return None;
+        }
+        Some(GpuMesh {
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("frame-vertices"),
+                contents: bytemuck::cast_slice(&mesh.vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("frame-indices"),
+                contents: bytemuck::cast_slice(&mesh.indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            index_count: mesh.indices.len() as u32,
+        })
+    }
+
+    /// Setzt die Extras für die nächsten Bilder (Meshes, HUD, Lichter). Ohne HUD wird es geleert.
+    pub fn set_extras(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, extras: &FrameExtras) {
+        self.dynamic = Self::gpu_mesh(device, &extras.dynamic);
+        self.overlay = Self::gpu_mesh(device, &extras.overlay);
+        self.extra_lights = extras.lights.clone();
+        let (w, h) = (self.res.width, self.res.height);
+        let empty;
+        let pixels: &[u8] = match &extras.hud {
+            Some(img) if img.dimensions() == (w, h) => img.as_raw(),
+            _ => {
+                empty = vec![0u8; (w * h * 4) as usize];
+                &empty
+            }
+        };
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.hud_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Lädt das Mesh für `key` hoch und ersetzt ein vorhandenes. Ein leeres Mesh entfernt den Eintrag.
@@ -457,7 +543,14 @@ impl SceneRenderer {
     /// Zeichnet die Szene aus Sicht von `camera` und quantisiert sie ins fertige Low-Res-Bild.
     pub fn draw(&self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, camera: &FlyCamera) {
         let aspect = self.res.width as f32 / self.res.height as f32;
-        let g = Globals::new(camera, aspect, &self.lighting);
+        let lighting = if self.extra_lights.is_empty() {
+            std::borrow::Cow::Borrowed(&self.lighting)
+        } else {
+            let mut l = self.lighting.clone();
+            l.lights.extend(self.extra_lights.iter().copied());
+            std::borrow::Cow::Owned(l)
+        };
+        let g = Globals::new(camera, aspect, &lighting);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         queue.write_buffer(
             &self.post_buf,
@@ -497,11 +590,42 @@ impl SceneRenderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.scene_bind, &[]);
-            for m in self.meshes.values() {
+            for m in self.meshes.values().chain(self.dynamic.iter()) {
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
                 pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..m.index_count, 0, 0..1);
             }
+        }
+        if let Some(m) = &self.overlay {
+            // Eigener Pass: Farbe behalten, Tiefe neu, damit das Viewmodel nie in der Wand steckt.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("overlay"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.scene_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.scene_bind, &[]);
+            pass.set_vertex_buffer(0, m.vertices.slice(..));
+            pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..m.index_count, 0, 0..1);
         }
         let mut post = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("post"),

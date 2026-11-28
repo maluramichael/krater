@@ -64,6 +64,41 @@ impl Mesh {
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// Gedrehte Box: Mittelpunkt, halbe Kantenlängen und die drei Achsen (orthonormal, rechtshändig).
+    /// Für Viewmodels, Projektile und Funken.
+    pub fn push_oriented_box(&mut self, center: Vec3, half: Vec3, axes: [Vec3; 3], color: [f32; 3]) {
+        let [ax, ay, az] = [axes[0] * half.x, axes[1] * half.y, axes[2] * half.z];
+        let c = |sx: f32, sy: f32, sz: f32| center + ax * sx + ay * sy + az * sz;
+        for (n, corners) in [
+            (
+                axes[1],
+                [c(-1., 1., 1.), c(1., 1., 1.), c(1., 1., -1.), c(-1., 1., -1.)],
+            ),
+            (
+                -axes[1],
+                [c(-1., -1., -1.), c(1., -1., -1.), c(1., -1., 1.), c(-1., -1., 1.)],
+            ),
+            (
+                axes[0],
+                [c(1., -1., 1.), c(1., -1., -1.), c(1., 1., -1.), c(1., 1., 1.)],
+            ),
+            (
+                -axes[0],
+                [c(-1., -1., -1.), c(-1., -1., 1.), c(-1., 1., 1.), c(-1., 1., -1.)],
+            ),
+            (
+                axes[2],
+                [c(-1., -1., 1.), c(1., -1., 1.), c(1., 1., 1.), c(-1., 1., 1.)],
+            ),
+            (
+                -axes[2],
+                [c(1., -1., -1.), c(-1., -1., -1.), c(-1., 1., -1.), c(1., 1., -1.)],
+            ),
+        ] {
+            self.push_quad(corners, n, color);
+        }
+    }
+
     /// Achsparallele Box von `min` bis `max`, sechs Flächen mit eigenen Normalen.
     pub fn push_box(&mut self, min: Vec3, max: Vec3, color: [f32; 3]) {
         let (a, b) = (min, max);

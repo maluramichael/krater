@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "\
 krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync]
-krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--krater x,y,z,r]... [--out bild.png] [--bench N]
+krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--waffe N] [--feuer S] [--warten S] [--zuenden] [--krater x,y,z,r]... [--out bild.png] [--bench N]
 
   <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter).
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
@@ -13,6 +13,10 @@ krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [-
   --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
   --shot         Ohne Fenster rendern.
   --krater ...   Vor dem Bild einen Krater sprengen (Mitte in Metern, Grundradius), mehrfach möglich.
+  --waffe N      Waffe 1 bis 4 (Sturmgewehr, Raketenwerfer, Haftladung, Bohrer) mit Viewmodel und HUD zeigen.
+  --feuer S      Nach --sim/--walk S Sekunden mit der Waffe feuern.
+  --warten S     Danach S Sekunden ohne Eingabe weiterlaufen lassen (Projektile fliegen, Funken verglühen).
+  --zuenden      Danach alle Haftladungen zünden.
   --sim S        Vor dem Bild den Spieler S Sekunden ohne Eingabe simulieren (fallen, landen), Bild aus seinen Augen.
   --walk S       Danach S Sekunden geradeaus in Blickrichtung gehen.
   --out          PNG in interner Auflösung schreiben (mit --shot).
@@ -46,6 +50,13 @@ pub enum Command {
         sim: Option<(f32, f32)>,
         /// Krater vor dem Bild: Mittelpunkt und Grundradius.
         craters: Vec<([f32; 3], f32)>,
+        /// Waffe 1 bis 4 zeigen.
+        weapon: Option<u8>,
+        /// Sekunden Dauerfeuer.
+        fire: f32,
+        /// Sekunden danach ohne Eingabe.
+        wait: f32,
+        detonate: bool,
     },
     Help,
 }
@@ -85,6 +96,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut dither = false;
     let mut vsync = true;
     let mut craters: Vec<([f32; 3], f32)> = Vec::new();
+    let mut weapon: Option<u8> = None;
+    let mut fire = 0.0;
+    let mut wait = 0.0;
+    let mut detonate = false;
     let mut sim_idle: Option<f32> = None;
     let mut sim_walk: Option<f32> = None;
     let seconds = |flag: &str, v: String| -> Result<f32, String> {
@@ -111,6 +126,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 bench = Some(n);
             }
             "--krater" => craters.push(parse_crater(&value("--krater")?)?),
+            "--waffe" => {
+                let v = value("--waffe")?;
+                let n: u8 = v.parse().map_err(|_| format!("--waffe: '{v}' ist keine Zahl"))?;
+                if !(1..=4).contains(&n) {
+                    return Err(format!("--waffe: {n} gibt es nicht, nur 1 bis 4"));
+                }
+                weapon = Some(n);
+            }
+            "--feuer" => fire = seconds("--feuer", value("--feuer")?)?,
+            "--warten" => wait = seconds("--warten", value("--warten")?)?,
+            "--zuenden" => detonate = true,
             "--sim" => sim_idle = Some(seconds("--sim", value("--sim")?)?),
             "--walk" => sim_walk = Some(seconds("--walk", value("--walk")?)?),
             "--dither" => dither = true,
@@ -144,10 +170,23 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 bench,
                 sim,
                 craters,
+                weapon,
+                fire,
+                wait,
+                detonate,
             })
         }
         None => {
-            if out.is_some() || bench.is_some() || sim_idle.is_some() || sim_walk.is_some() || !craters.is_empty() {
+            if out.is_some()
+                || bench.is_some()
+                || sim_idle.is_some()
+                || sim_walk.is_some()
+                || !craters.is_empty()
+                || weapon.is_some()
+                || fire > 0.0
+                || wait > 0.0
+                || detonate
+            {
                 return Err("--out, --bench, --sim, --walk und --krater gibt es nur zusammen mit --shot".into());
             }
             Ok(Command::Play {
@@ -213,6 +252,10 @@ mod tests {
                 bench: None,
                 sim: None,
                 craters: vec![],
+                weapon: None,
+                fire: 0.0,
+                wait: 0.0,
+                detonate: false,
             }
         );
     }
@@ -270,6 +313,32 @@ mod tests {
         assert!(p(&["--shot", "test", "--krater", "1,2,3", "--out", "x.png"]).is_err());
         assert!(p(&["--shot", "test", "--krater", "1,2,3,99", "--out", "x.png"]).is_err());
         assert!(p(&["--krater", "1,2,3,2"]).is_err());
+    }
+
+    #[test]
+    fn weapon_fire_and_detonate() {
+        let cmd = p(&[
+            "--shot",
+            "maps/test.ron",
+            "--waffe",
+            "3",
+            "--feuer",
+            "1.5",
+            "--zuenden",
+            "--out",
+            "x.png",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cmd,
+            Command::Shot {
+                weapon: Some(3),
+                detonate: true,
+                ..
+            }
+        ));
+        assert!(p(&["--shot", "test", "--waffe", "5", "--out", "x.png"]).is_err());
+        assert!(p(&["--waffe", "1"]).is_err());
     }
 
     #[test]

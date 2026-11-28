@@ -86,6 +86,36 @@ mod tests {
     }
 
     #[test]
+    fn oriented_box_matches_axis_box_and_rotates_cleanly() {
+        let mut a = Mesh::default();
+        a.push_box(Vec3::ZERO, Vec3::new(2.0, 4.0, 6.0), [1.0; 3]);
+        let mut b = Mesh::default();
+        b.push_oriented_box(
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(1.0, 2.0, 3.0),
+            [Vec3::X, Vec3::Y, Vec3::Z],
+            [1.0; 3],
+        );
+        assert_eq!(a.vertices, b.vertices);
+        // Gedreht (rechtshändige Achsen): Wicklung passt weiter zur Normale, Normalen zeigen nach außen.
+        let q = glam::Quat::from_euler(glam::EulerRot::YXZ, 0.7, -0.3, 0.2);
+        let mut c = Mesh::default();
+        let center = Vec3::new(5.0, 1.0, -2.0);
+        c.push_oriented_box(
+            center,
+            Vec3::new(0.5, 0.2, 0.8),
+            [q * Vec3::X, q * Vec3::Y, q * Vec3::Z],
+            [1.0; 3],
+        );
+        for tri in c.indices.chunks(3) {
+            let [p0, p1, p2] = [0, 1, 2].map(|k| Vec3::from(c.vertices[tri[k] as usize].position));
+            let n = (p1 - p0).cross(p2 - p0).normalize();
+            assert!((n - Vec3::from(c.vertices[tri[0] as usize].normal)).length() < 1e-4);
+            assert!(n.dot(p0 - center) > 0.0);
+        }
+    }
+
+    #[test]
     fn floor_faces_up() {
         let m = build();
         for tri in m.indices.chunks(3).take(2) {

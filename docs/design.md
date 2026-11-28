@@ -75,7 +75,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-07. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-08. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -91,6 +91,9 @@ Stand K-07. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `bake` | Brush-Liste in SDF-Chunks backen, parallel pro Chunk |
 | `player` | Spieler-Kapsel: Laufen, Sprinten, Springen, Ducken, Stufen, Rutschen, Kollision gegen das SDF, fester 60-Hz-Takt |
 | `crater` | Krater ins SDF schneiden, Sichtstrahl (Sphere Tracing), Remesh-Warteschlange mit Zeitbudget |
+| `font` | Bitmap-Font 5x7 fürs HUD |
+| `weapons` | Vier Waffen mit Munition, Projektilen, Splash, Funken, Viewmodels und HUD |
+| `game` | Spielzustand pro Tick: Welt, Spieler, Waffen, Remesh |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
@@ -104,7 +107,7 @@ Stand K-07. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `tools/texgen` | Texturgenerator (eigenes Binary): Palette, periodisches Rauschen, Texturen, Übersicht, Nahtprüfung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
-Steuerung im Fenster: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, E Krater mit 2 m und Q mit 4 m an der Blickposition, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
+Steuerung im Fenster: Linksklick fängt die Maus, danach feuert links und rechts zündet Haftladungen, 1 bis 4 oder Mausrad wählen die Waffe, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, E Krater mit 2 m und Q mit 4 m an der Blickposition, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
 
 Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `huegel` (Standard) und `test`.
 
@@ -129,6 +132,16 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Haftladung: werfen, klebt, Fernzündung, Krater etwa 4 m.
   - Bohrer: gräbt im Dauerbetrieb einen Tunnel vor dem Spieler.
 - Effekte: Partikel, Staub, Kamera-Wackeln, Lichtblitz, Sound.
+
+  Umsetzung (K-08), Module `weapons`, `game`, `font`:
+
+  - Wahl mit 1 bis 4 oder Mausrad, linke Maustaste feuert, rechte zündet alle Haftladungen. Munition zum Start: Sturmgewehr 150, Raketen 12, Haftladungen 8, Bohrer 200.
+  - Sturmgewehr: 10 Schuss pro Sekunde, Hitscan per Sphere Tracing mit 1,5 Grad Streuung, runde Kerbe mit 0,3 m Radius, Funken.
+  - Raketenwerfer: Projektil mit 25 m/s in Substeps von 0,1 m, Aufschlag 0,12 m vor der Oberfläche, Krater 2 m, Splash bis 5,5 m mit bis zu 12 m/s Rückstoß (Rocket-Jump geht), Blitzlicht.
+  - Haftladung: Wurf mit 12 m/s plus 2,5 m/s nach oben, Schwerkraft 20 m/s², klebt beim ersten Kontakt, höchstens 10 gleichzeitig, Zünden ergibt je einen 4-m-Krater.
+  - Bohrer: alle 0,05 s eine runde Kugel mit 0,6 m Radius 0,25 m hinter dem Treffpunkt (Reichweite 2,2 m), also ein Tunnel mit 1,2 m Durchmesser.
+  - Darstellung: Viewmodels aus gedrehten Boxen in einem eigenen Pass mit frischer Tiefe, Projektile und Funken als dynamisches Mesh, Explosionsblitze als zusätzliche Punktlichter. Das HUD (Fadenkreuz, Waffe, Munition, eigener 5x7-Bitmap-Font) blendet der Post-Pass nach der Palette ein, die Farben kommen aus der Palette.
+  - `game::Game` bündelt Welt, Spieler, Waffen und Remesh-Warteschlange für Fenster und `--shot`. Headless: `--shot <karte> --waffe N --feuer S --warten S --zuenden`.
 
 ## Assets
 

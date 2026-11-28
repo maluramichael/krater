@@ -41,6 +41,26 @@ fn hash(seed: u32, salt: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// Form eines Abtrags: Abflachung (Tiefe zu Radius) und Rauschanteil.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CarveStyle {
+    pub flatten: f32,
+    pub roughness: f32,
+}
+
+impl CarveStyle {
+    /// Explosionskrater: abgeflacht und zerklüftet.
+    pub const CRATER: CarveStyle = CarveStyle {
+        flatten: FLATTEN,
+        roughness: ROUGHNESS,
+    };
+    /// Bohrer und Einschusskerben: fast rund, wenig Rauschen.
+    pub const ROUND: CarveStyle = CarveStyle {
+        flatten: 1.0,
+        roughness: 0.06,
+    };
+}
+
 /// Krater-Form: Mittelpunkt, Radius, Drehung und Seed fürs Rauschen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CraterShape {
@@ -48,12 +68,17 @@ pub struct CraterShape {
     pub radius: f32,
     pub inv_rot: Quat,
     pub seed: u32,
+    pub style: CarveStyle,
 }
 
 impl CraterShape {
     /// Zufällige Drehung aus dem Seed: Gier frei, Neigung bis 30 Grad, damit die Abflachung grob
     /// waagerecht bleibt.
     pub fn new(center: Vec3, radius: f32, seed: u32) -> Self {
+        Self::with_style(center, radius, seed, CarveStyle::CRATER)
+    }
+
+    pub fn with_style(center: Vec3, radius: f32, seed: u32, style: CarveStyle) -> Self {
         let yaw = hash(seed, 1) * std::f32::consts::TAU;
         let pitch = (hash(seed, 2) - 0.5) * 60f32.to_radians();
         let roll = (hash(seed, 3) - 0.5) * 60f32.to_radians();
@@ -63,21 +88,22 @@ impl CraterShape {
             radius,
             inv_rot: rot.inverse(),
             seed,
+            style,
         }
     }
 
     /// Abstand zur Kraterform (negativ innen), untere Schranke wie beim Ellipsoid üblich.
     pub fn sdf(&self, p: Vec3) -> f32 {
         let l = self.inv_rot * (p - self.center);
-        let radii = Vec3::new(self.radius, self.radius * FLATTEN, self.radius);
+        let radii = Vec3::new(self.radius, self.radius * self.style.flatten, self.radius);
         let k = (l / radii).length();
         let base = (k - 1.0) * radii.min_element();
-        base + fbm3(l / (self.radius * 0.45), self.seed) * ROUGHNESS * self.radius
+        base + fbm3(l / (self.radius * 0.45), self.seed) * self.style.roughness * self.radius
     }
 
     /// Hüllbox inklusive Rauschen.
     pub fn bounds(&self) -> (Vec3, Vec3) {
-        let r = self.radius * (1.0 + ROUGHNESS) + 0.1;
+        let r = self.radius * (1.0 + self.style.roughness) + 0.1;
         (self.center - Vec3::splat(r), self.center + Vec3::splat(r))
     }
 }
@@ -120,10 +146,15 @@ impl World {
     /// Sprengt einen Krater mit Grundradius `radius` (Meter) bei `center`. Der Radius wird mit der Härte
     /// des getroffenen Materials skaliert. Liefert die neu zu meshenden Chunks.
     pub fn carve(&mut self, center: Vec3, radius: f32, seed: u32) -> CarveResult {
+        self.carve_with(center, radius, seed, CarveStyle::CRATER)
+    }
+
+    /// Wie [`World::carve`], mit wählbarer Form (Krater oder rund für Bohrer und Kerben).
+    pub fn carve_with(&mut self, center: Vec3, radius: f32, seed: u32, style: CarveStyle) -> CarveResult {
         let start = Instant::now();
         let mat = impact_material(self, center);
         let r = radius * material::crater_scale(mat);
-        let shape = CraterShape::new(center, r, seed);
+        let shape = CraterShape::with_style(center, r, seed, style);
         let (lo, hi) = shape.bounds();
         let (lo, hi) = (lo - Vec3::splat(band()), hi + Vec3::splat(band()));
         let vlo = (lo / VOXEL_SIZE).floor().as_ivec3();
@@ -255,7 +286,7 @@ impl World {
 /// Warteschlange für Chunks, deren Mesh neu gebaut werden muss. Gemesht wird parallel (rayon) in
 /// Paketen, bis das Zeitbudget des Frames verbraucht ist. Mindestens ein Paket pro Aufruf, damit es
 /// auch bei knappem Budget vorangeht.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RemeshQueue {
     pending: VecDeque<IVec3>,
     queued: HashSet<IVec3>,

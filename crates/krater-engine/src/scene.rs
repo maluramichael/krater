@@ -64,12 +64,7 @@ impl Scene {
             frames += 1;
         }
         let total = start.elapsed();
-        for (key, mesh) in updated {
-            self.meshes.retain(|(k, _)| *k != key);
-            if !mesh.is_empty() {
-                self.meshes.push((key, mesh));
-            }
-        }
+        self.replace_meshes(updated);
         Some(CraterReport {
             carve,
             remesh,
@@ -77,6 +72,16 @@ impl Scene {
             max_frame,
             total,
         })
+    }
+
+    /// Ersetzt die Meshes der genannten Chunks, leere Meshes entfernen den Chunk.
+    pub fn replace_meshes(&mut self, updated: impl IntoIterator<Item = (glam::IVec3, crate::mesh::Mesh)>) {
+        for (key, mesh) in updated {
+            self.meshes.retain(|(k, _)| *k != key);
+            if !mesh.is_empty() {
+                self.meshes.push((key, mesh));
+            }
+        }
     }
 
     /// Spieler an der Startkamera: Füße eine Augenhöhe darunter.

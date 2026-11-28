@@ -6,7 +6,7 @@ use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::gpu::{Gpu, GpuError, new_instance};
-use crate::render::{Blitter, SceneRenderer, blit_viewport};
+use crate::render::{Blitter, FrameExtras, SceneRenderer, blit_viewport};
 use crate::scene::Scene;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -40,13 +40,21 @@ pub struct ShotReport {
     pub render_time: Duration,
 }
 
-fn renderer(gpu: &Gpu, scene: &Scene, assets: &RenderAssets, res: RenderResolution, dither: bool) -> SceneRenderer {
+fn renderer(
+    gpu: &Gpu,
+    scene: &Scene,
+    assets: &RenderAssets,
+    res: RenderResolution,
+    dither: bool,
+    extras: &FrameExtras,
+) -> SceneRenderer {
     let mut r = SceneRenderer::new(&gpu.device, &gpu.queue, res, assets);
     for (key, mesh) in &scene.meshes {
         r.upload(&gpu.device, *key, mesh);
     }
     r.set_lighting(scene.lighting.clone());
     r.set_dither(dither);
+    r.set_extras(&gpu.device, &gpu.queue, extras);
     r
 }
 
@@ -57,9 +65,10 @@ pub fn render_rgba(
     camera: &FlyCamera,
     res: RenderResolution,
     dither: bool,
+    extras: &FrameExtras,
 ) -> Result<(Vec<u8>, ShotReport), GpuError> {
     let gpu = Gpu::new(new_instance(), None)?;
-    let r = renderer(&gpu, scene, assets, res, dither);
+    let r = renderer(&gpu, scene, assets, res, dither, extras);
 
     let padded = padded_bytes_per_row(res.width);
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -129,9 +138,10 @@ pub fn render_png(
     camera: &FlyCamera,
     res: RenderResolution,
     dither: bool,
+    extras: &FrameExtras,
     out: &Path,
 ) -> Result<ShotReport, GpuError> {
-    let (pixels, report) = render_rgba(scene, assets, camera, res, dither)?;
+    let (pixels, report) = render_rgba(scene, assets, camera, res, dither, extras)?;
     let img = image::RgbaImage::from_raw(res.width, res.height, pixels)
         .ok_or_else(|| GpuError("Pixelpuffer hat falsche Größe".into()))?;
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -165,7 +175,7 @@ pub fn bench(
     window: (u32, u32),
 ) -> Result<BenchReport, GpuError> {
     let gpu = Gpu::new(new_instance(), None)?;
-    let r = renderer(&gpu, scene, assets, res, dither);
+    let r = renderer(&gpu, scene, assets, res, dither, &FrameExtras::default());
     let format = wgpu::TextureFormat::Bgra8Unorm;
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("bench-window"),
@@ -254,7 +264,7 @@ mod tests {
         let pal: HashSet<[u8; 3]> = assets.palette.iter().copied().collect();
         let res = RenderResolution { width: 160, height: 90 };
         for dither in [false, true] {
-            let (px, _) = match render_rgba(&scene, &assets, &scene.camera, res, dither) {
+            let (px, _) = match render_rgba(&scene, &assets, &scene.camera, res, dither, &FrameExtras::default()) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("übersprungen, keine GPU: {e}");

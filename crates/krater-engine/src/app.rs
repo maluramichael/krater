@@ -1,26 +1,28 @@
 //! Fensterbetrieb: winit-Fenster, wgpu-Surface, Fly-Kamera über der Szene.
 //!
-//! Steuerung: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken,
-//! Shift sprinten. F1 schaltet auf die Fly-Kamera (Debug, Leertaste hoch, C runter, Shift schneller)
-//! und zurück, F2 schaltet das Dithering. E sprengt einen 2-m-Krater an der Blickposition, Q einen 4-m-Krater. Escape gibt die Maus frei, ein zweites Escape beendet.
-//! Der Spieler läuft im festen 60-Hz-Takt, die Kamera wird zwischen den Ticks interpoliert.
+//! Steuerung: Linksklick fängt die Maus, danach feuert die linke Maustaste, die rechte zündet alle
+//! Haftladungen. 1 bis 4 oder Mausrad wählen die Waffe. WASD laufen, Leertaste springen, C oder Strg
+//! ducken, Shift sprinten. F1 schaltet auf die Fly-Kamera (Debug, Leertaste hoch, C runter, Shift
+//! schneller) und zurück, F2 schaltet das Dithering. E sprengt einen 2-m-Krater an der Blickposition,
+//! Q einen 4-m-Krater. Escape gibt die Maus frei, ein zweites Escape beendet.
+//! Spiel und Waffen laufen im festen 60-Hz-Takt, die Kamera wird zwischen den Ticks interpoliert.
 
 use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
-use crate::crater::RemeshQueue;
+use crate::game::{Game, GameInput};
 use crate::gpu::{Gpu, new_instance};
-use crate::player::{EYE_STANDING, FixedStep, Player, PlayerInput, TICK};
+use crate::player::{EYE_STANDING, FixedStep, Player, PlayerInput};
 use crate::render::{Blitter, SceneRenderer, blit_viewport};
 use crate::scene::{REMESH_BUDGET, Scene};
-use crate::world::World;
+use crate::weapons::{WeaponInput, WeaponKind};
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -81,11 +83,14 @@ struct State {
     blitter: Blitter,
     keys: HashSet<KeyCode>,
     grabbed: bool,
-    /// Welt für den Spieler; ohne Welt gibt es nur die Fly-Kamera.
-    world: Option<World>,
-    remesh: RemeshQueue,
+    /// Spiel mit Welt, Spieler und Waffen; ohne Welt gibt es nur die Fly-Kamera.
+    game: Option<Game>,
     craters: u32,
-    player: Player,
+    palette: [[u8; 3]; 64],
+    /// Linke Maustaste gehalten (bei gefangener Maus).
+    fire: bool,
+    /// Bis zum nächsten Tick gesammelt: Zünden, Waffenwahl, Mausrad.
+    pending: WeaponInput,
     /// Augenpunkt vor dem letzten Tick, für die Interpolation.
     prev_eye: Vec3,
     step: FixedStep,
@@ -140,6 +145,8 @@ impl State {
         scene.set_dither(options.dither);
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
         let player = scene_data.spawn_player();
+        // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
+        let game = scene_data.world.as_ref().map(|w| Game::new((**w).clone(), player));
         let now = Instant::now();
         Ok(Self {
             window,
@@ -150,12 +157,12 @@ impl State {
             blitter,
             keys: HashSet::new(),
             grabbed: false,
-            // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
-            world: scene_data.world.as_ref().map(|w| (**w).clone()),
-            remesh: RemeshQueue::default(),
+            game,
             craters: 0,
+            palette: assets.palette,
+            fire: false,
+            pending: WeaponInput::default(),
             prev_eye: player.eye(),
-            player,
             step: FixedStep::default(),
             fly: scene_data.world.is_none(),
             last_frame: now,
@@ -190,39 +197,39 @@ impl State {
 
     /// F1: zwischen Gehen und Fly-Kamera wechseln. Beim Zurückwechseln landet der Spieler unter der Kamera.
     fn toggle_fly(&mut self, camera: &FlyCamera) {
-        if self.world.is_none() {
+        let Some(game) = self.game.as_mut() else {
             return;
-        }
+        };
         self.fly = !self.fly;
         if !self.fly {
-            self.player = Player::new(camera.position - Vec3::Y * EYE_STANDING);
-            self.prev_eye = self.player.eye();
+            game.player = Player::new(camera.position - Vec3::Y * EYE_STANDING);
+            self.prev_eye = game.player.eye();
             self.step = FixedStep::default();
         }
     }
 
     /// Krater an der Blickposition: Sichtstrahl bis 200 m, getroffene Stelle sprengen.
     fn blast(&mut self, camera: &FlyCamera, radius: f32) {
-        let Some(world) = self.world.as_mut() else {
+        let Some(game) = self.game.as_mut() else {
             return;
         };
-        let Some(hit) = world.raycast(camera.position, camera.forward(), 200.0) else {
+        let Some(hit) = game.world.raycast(camera.position, camera.forward(), 200.0) else {
             return;
         };
         self.craters += 1;
-        let r = world.carve(hit, radius, self.craters);
-        self.remesh.push(r.dirty);
+        let r = game.world.carve(hit, radius, 1_000_000 + self.craters);
+        game.remesh.push(r.dirty);
     }
 
     /// Neu-Meshen im Zeitbudget und hochladen.
     fn remesh_step(&mut self) {
-        let Some(world) = self.world.as_ref() else {
+        let Some(game) = self.game.as_mut() else {
             return;
         };
-        if self.remesh.is_empty() {
+        if game.remesh.is_empty() {
             return;
         }
-        for (key, mesh) in self.remesh.process(world, REMESH_BUDGET) {
+        for (key, mesh) in game.remesh.process(&game.world, REMESH_BUDGET) {
             self.scene.upload(&self.gpu.device, key, &mesh);
         }
     }
@@ -235,23 +242,46 @@ impl State {
         let key = |k: KeyCode| self.keys.contains(&k);
         let axis = |pos: KeyCode, neg: KeyCode| key(pos) as i32 as f32 - key(neg) as i32 as f32;
         let down = key(KeyCode::KeyC) || key(KeyCode::ControlLeft);
-        match (&self.world, self.fly) {
-            (Some(world), false) => {
-                let input = PlayerInput {
-                    forward: axis(KeyCode::KeyW, KeyCode::KeyS),
-                    right: axis(KeyCode::KeyD, KeyCode::KeyA),
-                    jump: key(KeyCode::Space),
-                    crouch: down,
-                    sprint: key(KeyCode::ShiftLeft),
-                    yaw: camera.yaw,
-                };
+        let mut input = GameInput {
+            player: PlayerInput {
+                forward: axis(KeyCode::KeyW, KeyCode::KeyS),
+                right: axis(KeyCode::KeyD, KeyCode::KeyA),
+                jump: key(KeyCode::Space),
+                crouch: down,
+                sprint: key(KeyCode::ShiftLeft),
+                yaw: camera.yaw,
+            },
+            pitch: camera.pitch,
+            weapon: WeaponInput {
+                fire: self.fire,
+                ..self.pending
+            },
+        };
+        match (self.game.as_mut(), self.fly) {
+            (Some(game), false) => {
                 for _ in 0..self.step.advance(dt) {
-                    self.prev_eye = self.player.eye();
-                    self.player.tick(world, &input, TICK);
+                    self.prev_eye = game.player.eye();
+                    game.tick(&input, None);
+                    // Einmalige Eingaben (Zünden, Wahl, Mausrad) nur im ersten Tick.
+                    self.pending = WeaponInput::default();
+                    input.weapon = WeaponInput {
+                        fire: self.fire,
+                        ..Default::default()
+                    };
                 }
-                camera.position = self.prev_eye.lerp(self.player.eye(), self.step.alpha());
+                camera.position = self.prev_eye.lerp(game.player.eye(), self.step.alpha());
             }
-            _ => {
+            (game, _) => {
+                if let Some(game) = game {
+                    for _ in 0..self.step.advance(dt) {
+                        game.tick(&input, Some(camera));
+                        self.pending = WeaponInput::default();
+                        input.weapon = WeaponInput {
+                            fire: self.fire,
+                            ..Default::default()
+                        };
+                    }
+                }
                 let local = Vec3::new(
                     axis(KeyCode::KeyD, KeyCode::KeyA),
                     key(KeyCode::Space) as i32 as f32 - down as i32 as f32,
@@ -282,9 +312,9 @@ impl State {
                 camera.pitch,
                 if self.scene.dither() { "  dither" } else { "" }
             ));
-            if !self.remesh.is_empty() {
+            if let Some(g) = self.game.as_ref().filter(|g| !g.remesh.is_empty()) {
                 self.window
-                    .set_title(&format!("{}  remesh {}", self.window.title(), self.remesh.len()));
+                    .set_title(&format!("{}  remesh {}", self.window.title(), g.remesh.len()));
             }
             self.fps_frames = 0;
             self.fps_window = now;
@@ -306,6 +336,11 @@ impl State {
         };
         let view = frame.texture.create_view(&Default::default());
         self.remesh_step();
+        if let Some(game) = &self.game {
+            let size = (self.scene.resolution().width, self.scene.resolution().height);
+            let extras = game.extras(camera, true, size, &self.palette);
+            self.scene.set_extras(&self.gpu.device, &self.gpu.queue, &extras);
+        }
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.scene.draw(&self.gpu.queue, &mut encoder, camera);
         let viewport = blit_viewport(self.scene.resolution(), self.config.width, self.config.height);
@@ -339,6 +374,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => state.resize(size),
             WindowEvent::Focused(false) => {
                 state.keys.clear();
+                state.fire = false;
                 state.set_grab(false);
             }
             WindowEvent::MouseInput {
@@ -346,6 +382,21 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } if !state.grabbed => state.set_grab(true),
+            WindowEvent::MouseInput { state: s, button, .. } if state.grabbed => match (button, s) {
+                (MouseButton::Left, ElementState::Pressed) => state.fire = true,
+                (MouseButton::Left, ElementState::Released) => state.fire = false,
+                (MouseButton::Right, ElementState::Pressed) => state.pending.detonate = true,
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if steps.abs() >= 0.5 {
+                    state.pending.cycle -= steps.signum() as i32;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
@@ -357,6 +408,16 @@ impl ApplicationHandler for App {
                         }
                         if code == KeyCode::KeyQ && !event.repeat {
                             state.blast(&self.camera, 4.0);
+                        }
+                        let pick = match code {
+                            KeyCode::Digit1 => Some(WeaponKind::Sturmgewehr),
+                            KeyCode::Digit2 => Some(WeaponKind::Raketenwerfer),
+                            KeyCode::Digit3 => Some(WeaponKind::Haftladung),
+                            KeyCode::Digit4 => Some(WeaponKind::Bohrer),
+                            _ => None,
+                        };
+                        if pick.is_some() {
+                            state.pending.select = pick;
                         }
                         if code == KeyCode::F1 && !event.repeat {
                             state.toggle_fly(&self.camera);

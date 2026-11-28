@@ -1,6 +1,7 @@
 // Post-Pass: lineares Szenenbild in sRGB umrechnen, optional Ordered Dithering (Bayer 4x4),
 // dann auf die nächste der 64 Palettenfarben runden. Ausgabe in ein Rgba8Unorm-Ziel, das die
 // sRGB-Bytes der Palette exakt enthält (PNG und Blit übernehmen sie unverändert).
+// Das HUD (gleiche Auflösung, Farben aus der Palette) überdeckt das Bild, wo es deckend ist.
 
 struct Post {
     // sRGB 0..255 je Farbe
@@ -11,6 +12,7 @@ struct Post {
 
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var scene: texture_2d<f32>;
+@group(0) @binding(2) var hud: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
@@ -36,6 +38,10 @@ const BAYER: array<f32, 16> = array<f32, 16>(
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(pos.xy);
+    let h = textureLoad(hud, px, 0);
+    if (h.a > 0.5) {
+        return vec4<f32>(h.rgb, 1.0);
+    }
     var c = linear_to_srgb(textureLoad(scene, px, 0).rgb) * 255.0;
     if (post.params.x > 0.5) {
         let b = BAYER[(px.y & 3) * 4 + (px.x & 3)];

@@ -5,9 +5,13 @@ use glam::IVec3;
 use krater_engine::assets::{RenderAssets, assets_dir};
 use krater_engine::camera::FlyCamera;
 use krater_engine::config::RenderResolution;
+use krater_engine::game::{Game, GameInput};
 use krater_engine::lighting::Lighting;
 use krater_engine::map::Map;
+use krater_engine::player::{PlayerInput, TICK};
+use krater_engine::render::FrameExtras;
 use krater_engine::scene::Scene as SceneData;
+use krater_engine::weapons::{WeaponInput, WeaponKind};
 use krater_engine::{app, bake, meshing, shot, terrain, testscene};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -101,6 +105,10 @@ fn run(cmd: Command) -> Result<(), String> {
             bench,
             sim,
             craters,
+            weapon,
+            fire,
+            wait,
+            detonate,
         } => {
             let mut data = load_scene(&scene)?;
             if let Some(c) = camera {
@@ -127,23 +135,77 @@ fn run(cmd: Command) -> Result<(), String> {
                 );
             }
             let mut camera = data.camera;
-            if let Some((idle, walk)) = sim {
-                let p = data
-                    .simulate(idle, walk)
-                    .ok_or("--sim und --walk brauchen eine Szene mit Welt (Karte oder huegel)")?;
-                camera.position = p.eye();
+            let assets = RenderAssets::load(&assets_dir())?;
+            let mut extras = FrameExtras::default();
+            if sim.is_some() || weapon.is_some() || fire > 0.0 || wait > 0.0 || detonate {
+                let world = data
+                    .world
+                    .clone()
+                    .ok_or("--sim, --walk, --waffe und --feuer brauchen eine Szene mit Welt (Karte oder huegel)")?;
+                let mut game = Game::new((*world).clone(), data.spawn_player());
+                let (yaw, pitch) = (camera.yaw, camera.pitch);
+                let select = weapon.map(|n| WeaponKind::ALL[n as usize - 1]);
+                let input = |forward: f32, fire: bool, detonate: bool| GameInput {
+                    player: PlayerInput {
+                        forward,
+                        yaw,
+                        ..Default::default()
+                    },
+                    pitch,
+                    weapon: WeaponInput {
+                        fire,
+                        detonate,
+                        select,
+                        cycle: 0,
+                    },
+                };
+                let ticks = |s: f32| (s / TICK).round() as usize;
+                let (idle, walk) = sim.unwrap_or((0.0, 0.0));
+                for _ in 0..ticks(idle) {
+                    game.tick(&input(0.0, false, false), None);
+                }
+                for _ in 0..ticks(walk) {
+                    game.tick(&input(1.0, false, false), None);
+                }
+                for _ in 0..ticks(fire) {
+                    game.tick(&input(0.0, true, false), None);
+                }
+                for _ in 0..ticks(wait) {
+                    game.tick(&input(0.0, false, false), None);
+                }
+                if detonate {
+                    game.tick(&input(0.0, false, true), None);
+                    // Kurz nach der Zündung: Blitz und Funken noch sichtbar.
+                    for _ in 0..3 {
+                        game.tick(&input(0.0, false, false), None);
+                    }
+                }
+                let t = std::time::Instant::now();
+                let mut chunks = 0;
+                while !game.remesh.is_empty() {
+                    let updated = game.remesh.process(&game.world, std::time::Duration::MAX);
+                    chunks += updated.len();
+                    data.replace_meshes(updated);
+                }
+                camera = game.view(yaw, pitch);
+                let p = &game.player;
                 println!(
-                    "krater: Spieler nach {idle} s + {walk} s: Füße {:.2},{:.2},{:.2}, Boden {}, v {:.2} m/s",
+                    "krater: Spieler nach {idle} s + {walk} s, {fire} s Feuer{}: Füße {:.2},{:.2},{:.2}, Boden {}, v {:.2} m/s, \
+                     Munition {:?}, Remesh {chunks} Chunks in {:.1} ms",
+                    if detonate { ", gezündet" } else { "" },
                     p.position.x,
                     p.position.y,
                     p.position.z,
                     if p.on_ground { "ja" } else { "nein" },
-                    p.velocity.length()
+                    p.velocity.length(),
+                    game.weapons.ammo,
+                    t.elapsed().as_secs_f64() * 1000.0
                 );
+                extras = game.extras(&camera, weapon.is_some(), (res.width, res.height), &assets.palette);
             }
-            let assets = RenderAssets::load(&assets_dir())?;
             if let Some(out) = out {
-                let report = shot::render_png(&data, &assets, &camera, res, dither, &out).map_err(|e| e.to_string())?;
+                let report =
+                    shot::render_png(&data, &assets, &camera, res, dither, &extras, &out).map_err(|e| e.to_string())?;
                 println!(
                     "krater: {} geschrieben ({}x{}, {} Dreiecke in {} Meshes, Rendern+Readback {:.1} ms, {}{}{})",
                     out.display(),
