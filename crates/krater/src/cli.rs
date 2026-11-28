@@ -5,13 +5,15 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "\
 krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync]
-krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--out bild.png] [--bench N]
+krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--out bild.png] [--bench N]
 
   <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter).
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
   --dither       Ordered Dithering vor der Palette (im Fenster mit F2 umschaltbar).
   --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
   --shot         Ohne Fenster rendern.
+  --sim S        Vor dem Bild den Spieler S Sekunden ohne Eingabe simulieren (fallen, landen), Bild aus seinen Augen.
+  --walk S       Danach S Sekunden geradeaus in Blickrichtung gehen.
   --out          PNG in interner Auflösung schreiben (mit --shot).
   --bench N      N Bilder inklusive Blit auf 1920x1080 offscreen rendern und Frame-Zeit ausgeben (mit --shot).";
 
@@ -39,6 +41,8 @@ pub enum Command {
         dither: bool,
         out: Option<PathBuf>,
         bench: Option<u32>,
+        /// Spieler vorher simulieren: (Sekunden ohne Eingabe, Sekunden vorwärts).
+        sim: Option<(f32, f32)>,
     },
     Help,
 }
@@ -61,6 +65,15 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut bench: Option<u32> = None;
     let mut dither = false;
     let mut vsync = true;
+    let mut sim_idle: Option<f32> = None;
+    let mut sim_walk: Option<f32> = None;
+    let seconds = |flag: &str, v: String| -> Result<f32, String> {
+        let s: f32 = v.parse().map_err(|_| format!("{flag}: '{v}' ist keine Zahl"))?;
+        if !(0.0..=600.0).contains(&s) {
+            return Err(format!("{flag}: {s} liegt nicht zwischen 0 und 600 Sekunden"));
+        }
+        Ok(s)
+    };
 
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} braucht einen Wert"));
@@ -77,6 +90,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 }
                 bench = Some(n);
             }
+            "--sim" => sim_idle = Some(seconds("--sim", value("--sim")?)?),
+            "--walk" => sim_walk = Some(seconds("--walk", value("--walk")?)?),
             "--dither" => dither = true,
             "--no-vsync" => vsync = false,
             s if s.starts_with('-') => return Err(format!("unbekannte Option {s}")),
@@ -96,17 +111,22 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             if !vsync {
                 return Err("--no-vsync gilt nur im Fenster".into());
             }
+            let sim = match (sim_idle, sim_walk) {
+                (None, None) => None,
+                (i, w) => Some((i.unwrap_or(0.0), w.unwrap_or(0.0))),
+            };
             Ok(Command::Shot {
                 scene: shot_scene,
                 camera,
                 dither,
                 out,
                 bench,
+                sim,
             })
         }
         None => {
-            if out.is_some() || bench.is_some() {
-                return Err("--out und --bench gibt es nur zusammen mit --shot".into());
+            if out.is_some() || bench.is_some() || sim_idle.is_some() || sim_walk.is_some() {
+                return Err("--out, --bench, --sim und --walk gibt es nur zusammen mit --shot".into());
             }
             Ok(Command::Play {
                 scene: scene.unwrap_or(Scene::Huegel),
@@ -169,6 +189,7 @@ mod tests {
                 dither: true,
                 out: Some(PathBuf::from("a/b.png")),
                 bench: None,
+                sim: None,
             }
         );
     }
@@ -184,6 +205,28 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn sim_and_walk() {
+        let cmd = p(&["--shot", "maps/test.ron", "--walk", "2.5", "--out", "x.png"]).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::Shot {
+                sim: Some((0.0, 2.5)),
+                ..
+            }
+        ));
+        let cmd = p(&["--shot", "huegel", "--sim", "3", "--out", "x.png"]).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::Shot {
+                sim: Some((3.0, 0.0)),
+                ..
+            }
+        ));
+        assert!(p(&["--sim", "3"]).is_err());
+        assert!(p(&["--shot", "test", "--sim", "-1", "--out", "x.png"]).is_err());
     }
 
     #[test]

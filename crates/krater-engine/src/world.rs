@@ -164,7 +164,12 @@ impl<'a> Sampler<'a> {
 
     /// Gradient (zeigt von massiv nach Luft), zentrale Differenzen über eine Voxelbreite.
     pub fn gradient(&mut self, p: Vec3) -> Vec3 {
-        let h = VOXEL_SIZE;
+        self.gradient_step(p, VOXEL_SIZE)
+    }
+
+    /// Gradient mit Schrittweite `h`. Klein (wenige Zentimeter) ergibt den örtlichen Gradienten des
+    /// trilinearen Felds, groß glättet über benachbarte Flächen.
+    pub fn gradient_step(&mut self, p: Vec3, h: f32) -> Vec3 {
         Vec3::new(
             self.sample(p + Vec3::X * h) - self.sample(p - Vec3::X * h),
             self.sample(p + Vec3::Y * h) - self.sample(p - Vec3::Y * h),

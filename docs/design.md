@@ -74,7 +74,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-05. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-06. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -88,6 +88,7 @@ Stand K-05. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `brush` | Brush-Formen als SDF (Box, Zylinder, Kugel, Keil, Kegel), Lage, Drehung, Hüllbox |
 | `map` | Kartenformat (RON, serde), Laden, Prüfen, Startkamera aus dem Spawnpunkt |
 | `bake` | Brush-Liste in SDF-Chunks backen, parallel pro Chunk |
+| `player` | Spieler-Kapsel: Laufen, Sprinten, Springen, Ducken, Stufen, Rutschen, Kollision gegen das SDF, fester 60-Hz-Takt |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
@@ -101,7 +102,7 @@ Stand K-05. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `tools/texgen` | Texturgenerator (eigenes Binary): Palette, periodisches Rauschen, Texturen, Übersicht, Nahtprüfung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
-Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, F2 Dithering, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
+Steuerung im Fenster: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
 
 Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `huegel` (Standard) und `test`.
 
@@ -110,6 +111,16 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
 ## Spieler und Waffen
 
 - Ego-Steuerung: Laufen, Springen, Ducken, Maus-Look. Kollision als Kapsel gegen das SDF.
+
+  Umsetzung (K-06), Modul `player`:
+
+  - Kapsel 1,8 m hoch (geduckt 1,1 m), Radius 0,35 m, Augenhöhe 1,6 m (geduckt 0,95 m). Gehen 5 m/s, Sprinten 8 m/s, geduckt 2,5 m/s, Schwerkraft 20 m/s², Sprung 6,5 m/s (gut 1 m hoch).
+  - Kollision: Die Kapsel ist eine Reihe von Kugeln. Steckt eine im Fels (trilinearer Abstand minus Radius negativ), wird sie herausgeschoben und die Geschwindigkeit gegen die Fläche abgeschnitten. Begehbarer Boden (Normale steiler als 45 Grad nach oben) schiebt senkrecht, damit man auf Hängen nicht wegdriftet. Wände und steile Hänge schieben nur waagerecht, weil das Voxelfeld in Ecken Boden und Wand mischt und sonst Wände hochschieben würde. Decken schieben entlang der Normale. Auf steilen Hängen fehlt der Boden, die Schwerkraft zieht den Spieler hinunter.
+  - Substeps von höchstens 0,15 m (deutlich unter dem Radius), deshalb kein Durchtunneln bei 20 m/s.
+  - Stufen bis 0,4 m nach Quake-Art: angehoben bewegen und wieder absetzen, genommen wird der Zug mit mehr Fortschritt in Laufrichtung. Ist der normale Zug blockiert, reicht der angehobene Versuch mindestens 0,15 m weit, sonst rutscht die runde Unterseite von der Kante. Bergab bleibt der Spieler bis 0,4 m am Boden.
+  - Fester Takt 60 Hz (`FixedStep`), die Kamera interpoliert zwischen den letzten zwei Ticks.
+  - Bekannte Grenze: An Wänden schwebt die Kapsel wenige Zentimeter, weil das trilinear interpolierte Feld in Raumecken unter dem echten Abstand liegt.
+  - Im Fenster startet man gehend am Spawnpunkt, F1 schaltet auf die Fly-Kamera und zurück. `--shot <szene> --sim S --walk S` simuliert den Spieler headless und rendert aus seinen Augen.
 - Waffen:
   - Sturmgewehr: Hitscan, Funken, kleine Kerben im Terrain.
   - Raketenwerfer: Projektil, Krater etwa 2 m Radius, Splash, Rückstoß auf den Spieler.

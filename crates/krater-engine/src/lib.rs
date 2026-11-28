@@ -16,6 +16,7 @@ pub mod material;
 pub mod mesh;
 pub mod meshing;
 pub mod noise;
+pub mod player;
 pub mod render;
 pub mod scene;
 pub mod shot;

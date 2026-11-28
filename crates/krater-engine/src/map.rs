@@ -12,8 +12,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// Augenhöhe über dem Spawnpunkt in Metern.
-pub const EYE_HEIGHT_M: f32 = 1.7;
+/// Augenhöhe über dem Spawnpunkt in Metern, dieselbe wie beim stehenden Spieler.
+pub const EYE_HEIGHT_M: f32 = crate::player::EYE_STANDING;
 
 fn default_bedrock() -> f32 {
     1.0

@@ -1,14 +1,18 @@
 //! Fensterbetrieb: winit-Fenster, wgpu-Surface, Fly-Kamera über der Szene.
 //!
-//! Steuerung: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter,
-//! Shift schneller, F2 schaltet das Dithering. Escape gibt die Maus frei, ein zweites Escape beendet.
+//! Steuerung: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken,
+//! Shift sprinten. F1 schaltet auf die Fly-Kamera (Debug, Leertaste hoch, C runter, Shift schneller)
+//! und zurück, F2 schaltet das Dithering. Escape gibt die Maus frei, ein zweites Escape beendet.
+//! Der Spieler läuft im festen 60-Hz-Takt, die Kamera wird zwischen den Ticks interpoliert.
 
 use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::gpu::{Gpu, new_instance};
+use crate::player::{EYE_STANDING, FixedStep, Player, PlayerInput, TICK};
 use crate::render::{Blitter, SceneRenderer, blit_viewport};
 use crate::scene::Scene;
+use crate::world::World;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -76,6 +80,13 @@ struct State {
     blitter: Blitter,
     keys: HashSet<KeyCode>,
     grabbed: bool,
+    /// Welt für den Spieler; ohne Welt gibt es nur die Fly-Kamera.
+    world: Option<Arc<World>>,
+    player: Player,
+    /// Augenpunkt vor dem letzten Tick, für die Interpolation.
+    prev_eye: Vec3,
+    step: FixedStep,
+    fly: bool,
     last_frame: Instant,
     fps_window: Instant,
     fps_frames: u32,
@@ -125,6 +136,7 @@ impl State {
         scene.set_lighting(scene_data.lighting.clone());
         scene.set_dither(options.dither);
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
+        let player = scene_data.spawn_player();
         let now = Instant::now();
         Ok(Self {
             window,
@@ -135,6 +147,11 @@ impl State {
             blitter,
             keys: HashSet::new(),
             grabbed: false,
+            world: scene_data.world.clone(),
+            prev_eye: player.eye(),
+            player,
+            step: FixedStep::default(),
+            fly: scene_data.world.is_none(),
             last_frame: now,
             fps_window: now,
             fps_frames: 0,
@@ -165,24 +182,57 @@ impl State {
         }
     }
 
+    /// F1: zwischen Gehen und Fly-Kamera wechseln. Beim Zurückwechseln landet der Spieler unter der Kamera.
+    fn toggle_fly(&mut self, camera: &FlyCamera) {
+        if self.world.is_none() {
+            return;
+        }
+        self.fly = !self.fly;
+        if !self.fly {
+            self.player = Player::new(camera.position - Vec3::Y * EYE_STANDING);
+            self.prev_eye = self.player.eye();
+            self.step = FixedStep::default();
+        }
+    }
+
     fn update(&mut self, camera: &mut FlyCamera) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        let dt = (now - self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
 
         let key = |k: KeyCode| self.keys.contains(&k);
         let axis = |pos: KeyCode, neg: KeyCode| key(pos) as i32 as f32 - key(neg) as i32 as f32;
-        let local = Vec3::new(
-            axis(KeyCode::KeyD, KeyCode::KeyA),
-            key(KeyCode::Space) as i32 as f32 - (key(KeyCode::KeyC) || key(KeyCode::ControlLeft)) as i32 as f32,
-            axis(KeyCode::KeyW, KeyCode::KeyS),
-        );
-        let speed = if key(KeyCode::ShiftLeft) {
-            FLY_SPEED * FAST_FACTOR
-        } else {
-            FLY_SPEED
-        };
-        camera.fly(local, speed, dt);
+        let down = key(KeyCode::KeyC) || key(KeyCode::ControlLeft);
+        match (&self.world, self.fly) {
+            (Some(world), false) => {
+                let input = PlayerInput {
+                    forward: axis(KeyCode::KeyW, KeyCode::KeyS),
+                    right: axis(KeyCode::KeyD, KeyCode::KeyA),
+                    jump: key(KeyCode::Space),
+                    crouch: down,
+                    sprint: key(KeyCode::ShiftLeft),
+                    yaw: camera.yaw,
+                };
+                for _ in 0..self.step.advance(dt) {
+                    self.prev_eye = self.player.eye();
+                    self.player.tick(world, &input, TICK);
+                }
+                camera.position = self.prev_eye.lerp(self.player.eye(), self.step.alpha());
+            }
+            _ => {
+                let local = Vec3::new(
+                    axis(KeyCode::KeyD, KeyCode::KeyA),
+                    key(KeyCode::Space) as i32 as f32 - down as i32 as f32,
+                    axis(KeyCode::KeyW, KeyCode::KeyS),
+                );
+                let speed = if key(KeyCode::ShiftLeft) {
+                    FLY_SPEED * FAST_FACTOR
+                } else {
+                    FLY_SPEED
+                };
+                camera.fly(local, speed, dt);
+            }
+        }
 
         self.fps_frames += 1;
         let elapsed = now - self.fps_window;
@@ -190,8 +240,9 @@ impl State {
             let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
             let p = camera.position;
             self.window.set_title(&format!(
-                "krater  {fps:.0} fps  {:.2} ms  cam {:.1},{:.1},{:.1},{:.0},{:.0}{}",
+                "krater  {fps:.0} fps  {:.2} ms  {}  cam {:.1},{:.1},{:.1},{:.0},{:.0}{}",
                 1000.0 / fps.max(1e-3),
+                if self.fly { "fliegen" } else { "gehen" },
                 p.x,
                 p.y,
                 p.z,
@@ -264,6 +315,9 @@ impl ApplicationHandler for App {
                 };
                 match event.state {
                     ElementState::Pressed => {
+                        if code == KeyCode::F1 && !event.repeat {
+                            state.toggle_fly(&self.camera);
+                        }
                         if code == KeyCode::F2 && !event.repeat {
                             let on = !state.scene.dither();
                             state.scene.set_dither(on);

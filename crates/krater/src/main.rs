@@ -10,6 +10,7 @@ use krater_engine::map::Map;
 use krater_engine::scene::Scene as SceneData;
 use krater_engine::{app, bake, meshing, shot, terrain, testscene};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Baut Meshes, Licht und Startkamera einer Szene.
@@ -19,6 +20,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
             meshes: vec![(IVec3::ZERO, testscene::build())],
             lighting: Lighting::outdoor(),
             camera: FlyCamera::default(),
+            world: None,
         }),
         Scene::Huegel => {
             let t = Instant::now();
@@ -40,6 +42,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
                 meshes,
                 lighting: Lighting::outdoor(),
                 camera: terrain::start_camera(),
+                world: Some(Arc::new(world)),
             })
         }
         Scene::Map(path) => {
@@ -64,6 +67,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
                 meshes,
                 lighting: map.lighting(),
                 camera: map.start_camera(),
+                world: Some(Arc::new(world)),
             })
         }
     }
@@ -95,9 +99,27 @@ fn run(cmd: Command) -> Result<(), String> {
             dither,
             out,
             bench,
+            sim,
         } => {
-            let data = load_scene(&scene)?;
-            let camera = camera.unwrap_or(data.camera);
+            let mut data = load_scene(&scene)?;
+            if let Some(c) = camera {
+                data.camera = c;
+            }
+            let mut camera = data.camera;
+            if let Some((idle, walk)) = sim {
+                let p = data
+                    .simulate(idle, walk)
+                    .ok_or("--sim und --walk brauchen eine Szene mit Welt (Karte oder huegel)")?;
+                camera.position = p.eye();
+                println!(
+                    "krater: Spieler nach {idle} s + {walk} s: Füße {:.2},{:.2},{:.2}, Boden {}, v {:.2} m/s",
+                    p.position.x,
+                    p.position.y,
+                    p.position.z,
+                    if p.on_ground { "ja" } else { "nein" },
+                    p.velocity.length()
+                );
+            }
             let assets = RenderAssets::load(&assets_dir())?;
             if let Some(out) = out {
                 let report = shot::render_png(&data, &assets, &camera, res, dither, &out).map_err(|e| e.to_string())?;
