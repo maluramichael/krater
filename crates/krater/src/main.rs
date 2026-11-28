@@ -50,6 +50,13 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
             })
         }
         Scene::Map(path) => {
+            // Relativ zum Arbeitsordner, sonst neben dem Asset-Ordner (Start aus target/release).
+            let fallback = assets_dir().join("..").join(path);
+            let path = if path.is_file() || !fallback.is_file() {
+                path
+            } else {
+                &fallback
+            };
             let map = Map::load(path)?;
             let t = Instant::now();
             let world = bake::bake(&map);

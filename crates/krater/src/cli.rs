@@ -7,7 +7,8 @@ pub const USAGE: &str = "\
 krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync]
 krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--waffe N] [--feuer S] [--warten S] [--zuenden] [--krater x,y,z,r]... [--out bild.png] [--bench N]
 
-  <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter).
+  <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt) oder `test` (Würfelgitter).
+                 Ohne Angabe: maps/steinbruch.ron.
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
   --dither       Ordered Dithering vor der Palette (im Fenster mit F2 umschaltbar).
   --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
@@ -61,6 +62,9 @@ pub enum Command {
     },
     Help,
 }
+
+/// Karte ohne Argument.
+pub const DEFAULT_MAP: &str = "maps/steinbruch.ron";
 
 fn scene_from(arg: &str) -> Scene {
     match arg {
@@ -191,7 +195,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 return Err("--out, --bench, --sim, --walk und --krater gibt es nur zusammen mit --shot".into());
             }
             Ok(Command::Play {
-                scene: scene.unwrap_or(Scene::Huegel),
+                scene: scene.unwrap_or_else(|| Scene::Map(PathBuf::from(DEFAULT_MAP))),
                 camera,
                 dither,
                 vsync,
@@ -210,11 +214,11 @@ mod tests {
     }
 
     #[test]
-    fn no_args_plays_hills_with_scene_camera() {
+    fn no_args_plays_the_quarry_with_scene_camera() {
         assert_eq!(
             p(&[]).unwrap(),
             Command::Play {
-                scene: Scene::Huegel,
+                scene: Scene::Map(PathBuf::from(DEFAULT_MAP)),
                 camera: None,
                 dither: false,
                 vsync: true,

@@ -67,11 +67,13 @@ fn default_material() -> MaterialName {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Entity {
-    /// Startpunkt des Spielers (Füße), Blickrichtung als Gier in Grad.
+    /// Startpunkt des Spielers (Füße), Blickrichtung als Gier und Nick in Grad.
     Spawn {
         pos: [f32; 3],
         #[serde(default)]
         yaw: f32,
+        #[serde(default)]
+        pitch: f32,
     },
     /// Punktlicht, Farbe linear RGB, Reichweite in Metern.
     Licht {
@@ -190,8 +192,8 @@ impl Map {
     /// Startkamera: erster Spawnpunkt auf Augenhöhe, sonst über der Kartenmitte mit Blick nach unten.
     pub fn start_camera(&self) -> FlyCamera {
         for e in &self.entities {
-            if let Entity::Spawn { pos, yaw } = e {
-                return FlyCamera::new(Vec3::from(*pos) + Vec3::Y * EYE_HEIGHT_M, *yaw, 0.0);
+            if let Entity::Spawn { pos, yaw, pitch } = e {
+                return FlyCamera::new(Vec3::from(*pos) + Vec3::Y * EYE_HEIGHT_M, *yaw, *pitch);
             }
         }
         let s = Vec3::from(self.size);
@@ -258,5 +260,30 @@ mod tests {
         let m = Map::load(&path).unwrap();
         assert!(m.brushes.iter().any(|b| b.fest && b.material == MaterialName::Metall));
         assert!(m.entities.iter().any(|e| matches!(e, Entity::Spawn { .. })));
+    }
+
+    #[test]
+    fn steinbruch_spawn_stands_on_the_ground() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/steinbruch.ron");
+        let m = Map::load(&path).unwrap();
+        let lights = m.entities.iter().filter(|e| matches!(e, Entity::Licht { .. })).count();
+        assert!((6..=10).contains(&lights), "{lights} Lichter");
+        let cam = m.start_camera();
+        assert!(cam.pitch < -10.0, "Spawn blickt in den Bruch");
+        let feet = cam.position - Vec3::Y * EYE_HEIGHT_M;
+        let world = crate::bake::bake(&m);
+        let mut p = crate::player::Player::new(feet);
+        for _ in 0..60 {
+            p.tick(&world, &crate::player::PlayerInput::default(), crate::player::TICK);
+        }
+        assert!(p.on_ground, "Spawn schwebt oder fällt");
+        assert!((p.position.y - feet.y).abs() < 0.1, "Spawn {feet} -> {}", p.position);
+        // Vor dem Spieler geht es hinunter in den Bruch.
+        let below = cam.position + cam.forward() * 12.0;
+        assert!(
+            world
+                .raycast(below, Vec3::NEG_Y, 30.0)
+                .is_some_and(|hit| hit.y < feet.y - 3.0)
+        );
     }
 }
