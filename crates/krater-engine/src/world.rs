@@ -117,6 +117,62 @@ impl World {
     }
 }
 
+/// Abtaster mit Merker für den zuletzt benutzten Chunk: trilinearer Abstand in Metern zwischen den
+/// Voxeln, dazu der Gradient. Für Umgebungsverdeckung und später Kollision.
+pub struct Sampler<'a> {
+    world: &'a World,
+    key: IVec3,
+    chunk: &'a Chunk,
+}
+
+impl<'a> Sampler<'a> {
+    pub fn new(world: &'a World) -> Self {
+        Self {
+            world,
+            key: IVec3::ZERO,
+            chunk: world.chunk(IVec3::ZERO),
+        }
+    }
+
+    fn voxel_dist(&mut self, v: IVec3) -> f32 {
+        let (c, [x, y, z]) = split(v);
+        if c != self.key {
+            self.key = c;
+            self.chunk = self.world.chunk(c);
+        }
+        crate::chunk::dequantize(self.chunk.get(x, y, z).dist)
+    }
+
+    /// Abstand am Weltpunkt `p` (Meter), trilinear aus den acht umliegenden Voxeln.
+    pub fn sample(&mut self, p: Vec3) -> f32 {
+        let g = p / VOXEL_SIZE;
+        let base = g.floor();
+        let t = g - base;
+        let b = base.as_ivec3();
+        let mut acc = 0.0;
+        for i in 0..8 {
+            let o = IVec3::new(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+            let w = (if o.x == 1 { t.x } else { 1.0 - t.x })
+                * (if o.y == 1 { t.y } else { 1.0 - t.y })
+                * (if o.z == 1 { t.z } else { 1.0 - t.z });
+            if w > 0.0 {
+                acc += w * self.voxel_dist(b + o);
+            }
+        }
+        acc
+    }
+
+    /// Gradient (zeigt von massiv nach Luft), zentrale Differenzen über eine Voxelbreite.
+    pub fn gradient(&mut self, p: Vec3) -> Vec3 {
+        let h = VOXEL_SIZE;
+        Vec3::new(
+            self.sample(p + Vec3::X * h) - self.sample(p - Vec3::X * h),
+            self.sample(p + Vec3::Y * h) - self.sample(p - Vec3::Y * h),
+            self.sample(p + Vec3::Z * h) - self.sample(p - Vec3::Z * h),
+        ) / (2.0 * h)
+    }
+}
+
 /// Lokale Kopie eines Chunks plus Rand: Voxel `-1..=32` je Achse (34³), für das Meshing.
 pub struct Neighborhood {
     pub dist: Vec<i8>,
@@ -198,6 +254,17 @@ mod tests {
         assert_eq!(w.chunk(IVec3::new(0, -1, 0)).uniform_solid(), Some(true));
         assert!(w.get(IVec3::new(0, 15, 0)).solid());
         assert!(!w.get(IVec3::new(0, 16, 0)).solid());
+    }
+
+    #[test]
+    fn sampler_interpolates_a_plane() {
+        let mut w = World::new();
+        w.fill_sdf(IVec3::new(0, -1, 0), IVec3::new(1, 2, 1), |p| (p.y - 4.0, 1));
+        let mut s = Sampler::new(&w);
+        assert!((s.sample(Vec3::new(3.1, 4.6, 2.2)) - 0.6).abs() < 0.02);
+        assert!((s.sample(Vec3::new(3.1, 3.3, 2.2)) + 0.7).abs() < 0.02);
+        let g = s.gradient(Vec3::new(3.0, 4.0, 3.0));
+        assert!((g - Vec3::Y).length() < 0.02, "{g}");
     }
 
     #[test]

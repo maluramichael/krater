@@ -107,6 +107,13 @@ mod tests {
             bedrock: 1.0,
             brushes,
             entities: vec![],
+            ambient: [0.2; 3],
+            sun: None,
+            fog: crate::map::Fog {
+                color: [0.0; 3],
+                start: 10.0,
+                end: 20.0,
+            },
         }
     }
 

@@ -28,7 +28,30 @@ pub fn with_fest(m: Material, fest: bool) -> Material {
     if fest { m | FEST } else { id(m) }
 }
 
-/// Grundfarbe in linearem RGB, bis es Texturen gibt.
+/// Texturen im Texture-Array, in Layer-Reihenfolge (Dateinamen in `assets/textures`, ohne Endung).
+/// Material-ID `m` (1 bis 6) nutzt Layer `m - 1`. `rost` und `krater` sind für Rost-Flächen und
+/// Krater-Innenseiten reserviert.
+pub const TEXTURE_LAYERS: [&str; 8] = [
+    "fels",
+    "geroell",
+    "erde",
+    "beton",
+    "metallplatten",
+    "grundgestein",
+    "rost",
+    "krater",
+];
+
+/// Layer im Texture-Array für ein Material, `None` ohne Textur (dann gilt die Eckpunktfarbe).
+/// Muss zu `layer_of` in `shaders/scene.wgsl` passen.
+pub fn texture_layer(m: Material) -> Option<u32> {
+    match id(m) {
+        FELS..=GRUNDGESTEIN => Some(id(m) as u32 - 1),
+        _ => None,
+    }
+}
+
+/// Grundfarbe in linearem RGB, für Objekte ohne Textur.
 pub fn base_color(m: Material) -> [f32; 3] {
     match id(m) {
         FELS => [0.33, 0.30, 0.28],
@@ -52,6 +75,18 @@ mod tests {
         assert_eq!(id(m), METALL);
         assert_eq!(base_color(m), base_color(METALL));
         assert!(!is_fest(with_fest(m, false)));
+    }
+
+    #[test]
+    fn texture_layers_match_materials() {
+        let name = |m| texture_layer(m).map(|l| TEXTURE_LAYERS[l as usize]);
+        assert_eq!(name(FELS), Some("fels"));
+        assert_eq!(name(GEROELL), Some("geroell"));
+        assert_eq!(name(ERDE), Some("erde"));
+        assert_eq!(name(BETON), Some("beton"));
+        assert_eq!(name(METALL | FEST), Some("metallplatten"));
+        assert_eq!(name(GRUNDGESTEIN), Some("grundgestein"));
+        assert_eq!(texture_layer(AIR), None);
     }
 
     #[test]

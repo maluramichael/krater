@@ -3,8 +3,9 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec3};
 
-/// Eckpunkt mit flacher Normale (pro Fläche), Farbe in linearem RGB und Material-ID
-/// (siehe `material`, 0 für Objekte ohne Material wie die Testszene).
+/// Eckpunkt mit flacher Normale (pro Fläche), Farbe in linearem RGB, Material-ID
+/// (siehe `material`, 0 für Objekte ohne Material wie die Testszene, dann gilt die Farbe)
+/// und Umgebungsverdeckung `ao` (1 frei, kleiner in Ecken und Spalten).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Vertex {
@@ -12,6 +13,7 @@ pub struct Vertex {
     pub normal: [f32; 3],
     pub color: [f32; 3],
     pub material: u32,
+    pub ao: f32,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -31,15 +33,16 @@ impl Mesh {
 
     /// Dreieck mit eigener, flacher Normale aus der Wicklung (gegen den Uhrzeigersinn = Vorderseite).
     /// Entartete Dreiecke (Fläche 0) bekommen `fallback` als Normale.
-    pub fn push_flat_triangle(&mut self, p: [Vec3; 3], fallback: Vec3, color: [f32; 3], material: u32) {
+    pub fn push_flat_triangle(&mut self, p: [Vec3; 3], ao: [f32; 3], fallback: Vec3, color: [f32; 3], material: u32) {
         let normal = (p[1] - p[0]).cross(p[2] - p[0]).try_normalize().unwrap_or(fallback);
         let base = self.vertices.len() as u32;
-        for c in p {
+        for (c, ao) in p.into_iter().zip(ao) {
             self.vertices.push(Vertex {
                 position: c.to_array(),
                 normal: normal.to_array(),
                 color,
                 material,
+                ao,
             });
         }
         self.indices.extend_from_slice(&[base, base + 1, base + 2]);
@@ -54,6 +57,7 @@ impl Mesh {
                 normal: normal.to_array(),
                 color,
                 material: 0,
+                ao: 1.0,
             });
         }
         self.indices

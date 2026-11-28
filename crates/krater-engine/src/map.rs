@@ -6,6 +6,7 @@
 
 use crate::brush::{Form, Op};
 use crate::camera::FlyCamera;
+use crate::lighting::{Lighting, PointLight};
 use crate::material::{self, Material};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,33 @@ pub enum Entity {
     },
 }
 
+/// Sonne: Richtung zur Sonne und Farbe (linear RGB).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Sun {
+    pub dir: [f32; 3],
+    pub color: [f32; 3],
+}
+
+/// Linearer Nebel, die Farbe ist zugleich der Hintergrund.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Fog {
+    pub color: [f32; 3],
+    pub start: f32,
+    pub end: f32,
+}
+
+fn default_ambient() -> [f32; 3] {
+    [0.16, 0.16, 0.18]
+}
+
+fn default_fog() -> Fog {
+    Fog {
+        color: [0.03, 0.03, 0.035],
+        start: 18.0,
+        end: 55.0,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Map {
     pub name: String,
@@ -93,6 +121,14 @@ pub struct Map {
     pub brushes: Vec<Brush>,
     #[serde(default)]
     pub entities: Vec<Entity>,
+    /// Umgebungslicht (linear RGB).
+    #[serde(default = "default_ambient")]
+    pub ambient: [f32; 3],
+    /// Ohne Angabe keine Sonne (Innenräume).
+    #[serde(default)]
+    pub sun: Option<Sun>,
+    #[serde(default = "default_fog")]
+    pub fog: Fog,
 }
 
 impl Map {
@@ -118,6 +154,35 @@ impl Map {
             }
         }
         Ok(())
+    }
+
+    /// Licht und Nebel der Karte, Punktlichter aus den `Licht`-Entities.
+    pub fn lighting(&self) -> Lighting {
+        let lights = self
+            .entities
+            .iter()
+            .filter_map(|e| match e {
+                Entity::Licht { pos, color, radius } => Some(PointLight {
+                    position: Vec3::from(*pos),
+                    color: Vec3::from(*color),
+                    radius: *radius,
+                }),
+                _ => None,
+            })
+            .collect();
+        let (sun_direction, sun_color) = match self.sun {
+            Some(s) => (Vec3::from(s.dir), Vec3::from(s.color)),
+            None => (Vec3::Y, Vec3::ZERO),
+        };
+        Lighting {
+            ambient: Vec3::from(self.ambient),
+            sun_direction,
+            sun_color,
+            lights,
+            fog_color: Vec3::from(self.fog.color),
+            fog_start: self.fog.start,
+            fog_end: self.fog.end,
+        }
     }
 
     /// Startkamera: erster Spawnpunkt auf Augenhöhe, sonst über der Kartenmitte mit Blick nach unten.
@@ -164,6 +229,11 @@ mod tests {
         assert_eq!(m.brushes[1].material.id(), material::METALL);
         assert!(m.brushes[1].fest);
         assert_eq!(m.entities.len(), 3);
+        let l = m.lighting();
+        assert_eq!(l.lights.len(), 1);
+        assert_eq!(l.lights[0].radius, 6.0);
+        assert_eq!(l.sun_color, Vec3::ZERO);
+        assert_eq!(l.fog_end, default_fog().end);
         let cam = m.start_camera();
         assert_eq!(cam.position, Vec3::new(8.0, 2.5 + EYE_HEIGHT_M, 9.0));
         assert_eq!(cam.yaw, 90.0);

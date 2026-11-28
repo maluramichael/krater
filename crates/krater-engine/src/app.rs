@@ -1,13 +1,14 @@
 //! Fensterbetrieb: winit-Fenster, wgpu-Surface, Fly-Kamera über der Szene.
 //!
 //! Steuerung: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter,
-//! Shift schneller. Escape gibt die Maus frei, ein zweites Escape beendet.
+//! Shift schneller, F2 schaltet das Dithering. Escape gibt die Maus frei, ein zweites Escape beendet.
 
+use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::gpu::{Gpu, new_instance};
-use crate::mesh::ChunkMeshes;
 use crate::render::{Blitter, SceneRenderer, blit_viewport};
+use crate::scene::Scene;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -23,14 +24,29 @@ const FLY_SPEED: f32 = 8.0;
 const FAST_FACTOR: f32 = 4.0;
 const MOUSE_DEG_PER_PIXEL: f32 = 0.12;
 
-/// Öffnet das Fenster und läuft, bis es geschlossen wird.
-pub fn run(meshes: ChunkMeshes, camera: FlyCamera, res: RenderResolution) -> Result<(), Box<dyn std::error::Error>> {
+/// Schalter für den Fensterbetrieb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub dither: bool,
+    /// `false` zeigt Bilder ohne Warten auf den Bildschirm an (zum Messen der fps).
+    pub vsync: bool,
+}
+
+/// Öffnet das Fenster und läuft, bis es geschlossen wird. Die Kamera startet bei `scene.camera`.
+pub fn run(
+    scene: Scene,
+    assets: RenderAssets,
+    res: RenderResolution,
+    options: Options,
+) -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        meshes,
-        camera,
+        camera: scene.camera,
+        scene,
+        assets,
         res,
+        options,
         state: None,
         error: None,
     };
@@ -42,9 +58,11 @@ pub fn run(meshes: ChunkMeshes, camera: FlyCamera, res: RenderResolution) -> Res
 }
 
 struct App {
-    meshes: ChunkMeshes,
+    scene: Scene,
+    assets: RenderAssets,
     camera: FlyCamera,
     res: RenderResolution,
+    options: Options,
     state: Option<State>,
     error: Option<String>,
 }
@@ -64,7 +82,13 @@ struct State {
 }
 
 impl State {
-    fn new(event_loop: &ActiveEventLoop, meshes: &ChunkMeshes, res: RenderResolution) -> Result<Self, String> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        scene_data: &Scene,
+        assets: &RenderAssets,
+        res: RenderResolution,
+        options: Options,
+    ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title("krater")
             .with_inner_size(PhysicalSize::new(res.width * 3, res.height * 3));
@@ -75,24 +99,31 @@ impl State {
 
         let size = window.inner_size();
         let caps = surface.get_capabilities(&gpu.adapter);
+        // Ohne sRGB bevorzugt: Das Low-Res-Bild enthält schon die sRGB-Bytes der Palette.
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(|f| f.is_srgb())
+            .find(|f| !f.is_srgb())
             .or_else(|| caps.formats.first().copied())
             .ok_or("Surface passt zu keinem Format des Adapters")?;
         let mut config = surface
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
             .ok_or("Surface wird vom Adapter nicht unterstützt")?;
         config.format = format;
-        config.present_mode = wgpu::PresentMode::AutoVsync;
+        config.present_mode = if options.vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
         surface.configure(&gpu.device, &config);
 
-        let mut scene = SceneRenderer::new(&gpu.device, res);
-        for (key, mesh) in meshes {
+        let mut scene = SceneRenderer::new(&gpu.device, &gpu.queue, res, assets);
+        for (key, mesh) in &scene_data.meshes {
             scene.upload(&gpu.device, *key, mesh);
         }
+        scene.set_lighting(scene_data.lighting.clone());
+        scene.set_dither(options.dither);
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
         let now = Instant::now();
         Ok(Self {
@@ -159,8 +190,14 @@ impl State {
             let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
             let p = camera.position;
             self.window.set_title(&format!(
-                "krater  {fps:.0} fps  cam {:.1},{:.1},{:.1},{:.0},{:.0}",
-                p.x, p.y, p.z, camera.yaw, camera.pitch
+                "krater  {fps:.0} fps  {:.2} ms  cam {:.1},{:.1},{:.1},{:.0},{:.0}{}",
+                1000.0 / fps.max(1e-3),
+                p.x,
+                p.y,
+                p.z,
+                camera.yaw,
+                camera.pitch,
+                if self.scene.dither() { "  dither" } else { "" }
             ));
             self.fps_frames = 0;
             self.fps_window = now;
@@ -196,7 +233,7 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match State::new(event_loop, &self.meshes, self.res) {
+        match State::new(event_loop, &self.scene, &self.assets, self.res, self.options) {
             Ok(s) => self.state = Some(s),
             Err(e) => {
                 self.error = Some(e);
@@ -227,6 +264,10 @@ impl ApplicationHandler for App {
                 };
                 match event.state {
                     ElementState::Pressed => {
+                        if code == KeyCode::F2 && !event.repeat {
+                            let on = !state.scene.dither();
+                            state.scene.set_dither(on);
+                        }
                         if code == KeyCode::Escape && !event.repeat {
                             if state.grabbed {
                                 state.set_grab(false);

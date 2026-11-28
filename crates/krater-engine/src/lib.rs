@@ -3,18 +3,21 @@
 //! Die Module kommen mit den Karten K-01 bis K-12, siehe `docs/design.md` (Abschnitt "Module").
 
 pub mod app;
+pub mod assets;
 pub mod bake;
 pub mod brush;
 pub mod camera;
 pub mod chunk;
 pub mod config;
 pub mod gpu;
+pub mod lighting;
 pub mod map;
 pub mod material;
 pub mod mesh;
 pub mod meshing;
 pub mod noise;
 pub mod render;
+pub mod scene;
 pub mod shot;
 pub mod terrain;
 pub mod testscene;

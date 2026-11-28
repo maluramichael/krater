@@ -9,8 +9,9 @@ use crate::chunk::N;
 use crate::config::{CHUNK_VOXELS, VOXEL_SIZE};
 use crate::material;
 use crate::mesh::{ChunkMeshes, Mesh};
-use crate::world::{HOOD, Neighborhood, World};
+use crate::world::{HOOD, Neighborhood, Sampler, World};
 use glam::{IVec3, Vec3};
+use rayon::prelude::*;
 
 /// Zellen je Achse in der Nachbarschaft: Zelle i hat ihre untere Ecke bei Nachbarschafts-Voxel i.
 const CELLS: usize = HOOD - 1;
@@ -42,6 +43,21 @@ const EDGES: [[usize; 2]; 12] = [
     [3, 7],
 ];
 
+/// Umgebungsverdeckung am Oberflächenpunkt `p` aus dem SDF: entlang der Gradientenrichtung in fünf
+/// Schritten abtasten. Liegt dort Fels näher als die Schrittweite, ist der Punkt verdeckt.
+/// 1 bedeutet frei, kleinere Werte dunkler (Ecken, Spalten, Tunnel).
+pub fn ambient_occlusion(s: &mut Sampler, p: Vec3) -> f32 {
+    let n = s.gradient(p).try_normalize().unwrap_or(Vec3::Y);
+    let mut occ = 0.0;
+    let mut weight = 1.0;
+    for i in 1..=5 {
+        let h = i as f32 * 0.25;
+        occ += weight * (h - s.sample(p + n * h)).max(0.0) / h;
+        weight *= 0.7;
+    }
+    (1.0 - occ * 0.45).clamp(0.15, 1.0)
+}
+
 fn axis(a: usize) -> [usize; 3] {
     let mut e = [0; 3];
     e[a] = 1;
@@ -65,6 +81,8 @@ pub fn mesh_chunk(world: &World, c: IVec3) -> Mesh {
     // Eckpunkte der Zellen, in Weltvoxeln. Zelle i liegt bei Weltvoxel origin + i - 1.
     let origin = c * CHUNK_VOXELS as i32 - IVec3::ONE;
     let mut cell_vertex = vec![Vec3::NAN; CELLS * CELLS * CELLS];
+    let mut cell_ao = vec![1.0f32; CELLS * CELLS * CELLS];
+    let mut sampler = Sampler::new(world);
     let cell_index = |x: usize, y: usize, z: usize| x + CELLS * (y + CELLS * z);
     for z in 0..CELLS {
         for y in 0..CELLS {
@@ -87,7 +105,9 @@ pub fn mesh_chunk(world: &World, c: IVec3) -> Mesh {
                     }
                 }
                 let base = (origin + IVec3::new(x as i32, y as i32, z as i32)).as_vec3();
-                cell_vertex[cell_index(x, y, z)] = (base + sum / count) * VOXEL_SIZE;
+                let p = (base + sum / count) * VOXEL_SIZE;
+                cell_vertex[cell_index(x, y, z)] = p;
+                cell_ao[cell_index(x, y, z)] = ambient_occlusion(&mut sampler, p);
             }
         }
     }
@@ -111,22 +131,23 @@ pub fn mesh_chunk(world: &World, c: IVec3) -> Mesh {
                     let q = [x, y, z];
                     let sub = |p: [usize; 3], o: [usize; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
                     // Vier Zellen um die Kante, gegen den Uhrzeigersinn um +a.
-                    let quad = [sub(sub(q, eb), ec), sub(q, ec), q, sub(q, eb)]
-                        .map(|[i, j, k]| cell_vertex[cell_index(i, j, k)]);
+                    let cells = [sub(sub(q, eb), ec), sub(q, ec), q, sub(q, eb)].map(|[i, j, k]| cell_index(i, j, k));
                     let normal_axis = Vec3::from(e.map(|k| k as f32));
-                    let (quad, normal, mat) = if solid0 {
-                        (quad, normal_axis, hood.material[Neighborhood::index(x, y, z)])
+                    let (cells, normal, mat) = if solid0 {
+                        (cells, normal_axis, hood.material[Neighborhood::index(x, y, z)])
                     } else {
                         (
-                            [quad[0], quad[3], quad[2], quad[1]],
+                            [cells[0], cells[3], cells[2], cells[1]],
                             -normal_axis,
                             hood.material[Neighborhood::index(x1, y1, z1)],
                         )
                     };
+                    let quad = cells.map(|i| cell_vertex[i]);
+                    let ao = cells.map(|i| cell_ao[i]);
                     let color = material::base_color(mat);
                     let mat = material::id(mat) as u32;
-                    mesh.push_flat_triangle([quad[0], quad[1], quad[2]], normal, color, mat);
-                    mesh.push_flat_triangle([quad[0], quad[2], quad[3]], normal, color, mat);
+                    mesh.push_flat_triangle([quad[0], quad[1], quad[2]], [ao[0], ao[1], ao[2]], normal, color, mat);
+                    mesh.push_flat_triangle([quad[0], quad[2], quad[3]], [ao[0], ao[2], ao[3]], normal, color, mat);
                 }
             }
         }
@@ -144,7 +165,8 @@ pub struct MeshStats {
     pub meshed_chunks: usize,
     pub triangles: usize,
     pub total: std::time::Duration,
-    /// Mittlere Zeit für Chunks, die tatsächlich ein Mesh ergeben haben.
+    /// Mittlere Zeit pro Chunk mit Mesh, gemessen im jeweiligen Thread (Summe durch Anzahl).
+    /// `total` ist die Wandzeit über alle Threads.
     pub per_meshed_chunk: std::time::Duration,
 }
 
@@ -160,24 +182,32 @@ pub fn mesh_world(world: &World) -> (ChunkMeshes, MeshStats) {
     let mut out = Vec::new();
     let mut stats = MeshStats {
         chunks: keys.len(),
+        uniform_chunks: keys
+            .iter()
+            .filter(|&&c| world.contains(c) && world.chunk(c).is_uniform())
+            .count(),
         ..Default::default()
     };
-    let mut meshed_time = std::time::Duration::ZERO;
     let start = std::time::Instant::now();
-    for c in keys {
-        if world.contains(c) && world.chunk(c).is_uniform() {
-            stats.uniform_chunks += 1;
-        }
-        let t = std::time::Instant::now();
-        let mesh = mesh_chunk(world, c);
+    // Parallel pro Chunk; die Reihenfolge des Ergebnisses folgt `keys`, ist also stabil.
+    let results: Vec<(IVec3, Mesh, std::time::Duration)> = keys
+        .par_iter()
+        .map(|&c| {
+            let t = std::time::Instant::now();
+            let mesh = mesh_chunk(world, c);
+            (c, mesh, t.elapsed())
+        })
+        .collect();
+    stats.total = start.elapsed();
+    let mut meshed_time = std::time::Duration::ZERO;
+    for (c, mesh, time) in results {
         if !mesh.is_empty() {
-            meshed_time += t.elapsed();
+            meshed_time += time;
             stats.meshed_chunks += 1;
             stats.triangles += mesh.triangle_count();
             out.push((c, mesh));
         }
     }
-    stats.total = start.elapsed();
     if stats.meshed_chunks > 0 {
         stats.per_meshed_chunk = meshed_time / stats.meshed_chunks as u32;
     }
@@ -254,6 +284,31 @@ mod tests {
                 assert!((p - center).length() - 3.7 < 0.2, "Eckpunkt weit neben der Kugel");
                 assert!(Vec3::from(v.normal).dot(p - center) > 0.0, "Normale zeigt nach innen");
                 assert_eq!(v.material, material::FELS as u32);
+            }
+        }
+    }
+
+    #[test]
+    fn ambient_occlusion_open_plane_vs_inner_corner() {
+        let mut w = World::new();
+        // Boden bei y = 4 m und eine Wand ab x = 4 m.
+        w.fill_sdf(IVec3::new(-1, -1, -1), IVec3::new(2, 2, 2), |p| {
+            ((p.y - 4.0).min(4.0 - p.x), 1)
+        });
+        let mut s = Sampler::new(&w);
+        let open = ambient_occlusion(&mut s, Vec3::new(1.0, 4.0, 2.0));
+        let corner = ambient_occlusion(&mut s, Vec3::new(3.9, 4.0, 2.0));
+        assert!(open > 0.95, "offen {open}");
+        assert!(corner < 0.8, "Ecke {corner}");
+    }
+
+    #[test]
+    fn sphere_mesh_has_unoccluded_vertices() {
+        let w = sphere_world(Vec3::splat(8.0), 3.0);
+        let (meshes, _) = mesh_world(&w);
+        for (_, m) in &meshes {
+            for v in &m.vertices {
+                assert!(v.ao > 0.9, "Kugel außen ist frei, ao {}", v.ao);
             }
         }
     }

@@ -4,13 +4,19 @@ use krater_engine::camera::FlyCamera;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
-krater [<szene>] [--cam x,y,z,yaw,pitch]
-krater --shot <szene> [--cam x,y,z,yaw,pitch] --out bild.png
+krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync]
+krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--out bild.png] [--bench N]
 
   <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter).
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
-  --shot         Ohne Fenster rendern und ein PNG in interner Auflösung schreiben.
-  --out          Zieldatei für --shot.";
+  --dither       Ordered Dithering vor der Palette (im Fenster mit F2 umschaltbar).
+  --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
+  --shot         Ohne Fenster rendern.
+  --out          PNG in interner Auflösung schreiben (mit --shot).
+  --bench N      N Bilder inklusive Blit auf 1920x1080 offscreen rendern und Frame-Zeit ausgeben (mit --shot).";
+
+/// Fenstergröße des Benchmarks.
+pub const BENCH_WINDOW: (u32, u32) = (1920, 1080);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scene {
@@ -24,11 +30,15 @@ pub enum Command {
     Play {
         scene: Scene,
         camera: Option<FlyCamera>,
+        dither: bool,
+        vsync: bool,
     },
     Shot {
         scene: Scene,
         camera: Option<FlyCamera>,
-        out: PathBuf,
+        dither: bool,
+        out: Option<PathBuf>,
+        bench: Option<u32>,
     },
     Help,
 }
@@ -48,6 +58,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut scene: Option<Scene> = None;
     let mut camera = None;
     let mut out: Option<PathBuf> = None;
+    let mut bench: Option<u32> = None;
+    let mut dither = false;
+    let mut vsync = true;
 
     while let Some(arg) = args.next() {
         let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} braucht einen Wert"));
@@ -56,6 +69,16 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             "--shot" => shot = Some(scene_from(&value("--shot")?)),
             "--cam" => camera = Some(FlyCamera::parse(&value("--cam")?)?),
             "--out" => out = Some(PathBuf::from(value("--out")?)),
+            "--bench" => {
+                let v = value("--bench")?;
+                let n: u32 = v.parse().map_err(|_| format!("--bench: '{v}' ist keine Zahl"))?;
+                if n == 0 {
+                    return Err("--bench braucht mindestens 1 Bild".into());
+                }
+                bench = Some(n);
+            }
+            "--dither" => dither = true,
+            "--no-vsync" => vsync = false,
             s if s.starts_with('-') => return Err(format!("unbekannte Option {s}")),
             s if scene.is_none() => scene = Some(scene_from(s)),
             s => return Err(format!("überzähliges Argument {s}")),
@@ -67,20 +90,29 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             if scene.is_some() {
                 return Err("bei --shot die Szene nur hinter --shot angeben".into());
             }
-            let out = out.ok_or("--shot braucht --out bild.png")?;
+            if out.is_none() && bench.is_none() {
+                return Err("--shot braucht --out bild.png oder --bench N".into());
+            }
+            if !vsync {
+                return Err("--no-vsync gilt nur im Fenster".into());
+            }
             Ok(Command::Shot {
                 scene: shot_scene,
                 camera,
+                dither,
                 out,
+                bench,
             })
         }
         None => {
-            if out.is_some() {
-                return Err("--out gibt es nur zusammen mit --shot".into());
+            if out.is_some() || bench.is_some() {
+                return Err("--out und --bench gibt es nur zusammen mit --shot".into());
             }
             Ok(Command::Play {
                 scene: scene.unwrap_or(Scene::Huegel),
                 camera,
+                dither,
+                vsync,
             })
         }
     }
@@ -101,26 +133,57 @@ mod tests {
             p(&[]).unwrap(),
             Command::Play {
                 scene: Scene::Huegel,
-                camera: None
+                camera: None,
+                dither: false,
+                vsync: true,
             }
         );
-        assert!(matches!(
-            p(&["test"]).unwrap(),
-            Command::Play { scene: Scene::Test, .. }
-        ));
+        assert_eq!(
+            p(&["test", "--dither", "--no-vsync"]).unwrap(),
+            Command::Play {
+                scene: Scene::Test,
+                camera: None,
+                dither: true,
+                vsync: false,
+            }
+        );
     }
 
     #[test]
-    fn shot_with_cam_and_out() {
-        let cmd = p(&["--shot", "test", "--cam", "1,2,3,45,-10", "--out", "a/b.png"]).unwrap();
+    fn shot_with_cam_out_and_dither() {
+        let cmd = p(&[
+            "--shot",
+            "test",
+            "--cam",
+            "1,2,3,45,-10",
+            "--out",
+            "a/b.png",
+            "--dither",
+        ])
+        .unwrap();
         assert_eq!(
             cmd,
             Command::Shot {
                 scene: Scene::Test,
                 camera: Some(FlyCamera::new(Vec3::new(1.0, 2.0, 3.0), 45.0, -10.0)),
-                out: PathBuf::from("a/b.png"),
+                dither: true,
+                out: Some(PathBuf::from("a/b.png")),
+                bench: None,
             }
         );
+    }
+
+    #[test]
+    fn bench_without_png() {
+        let cmd = p(&["--shot", "maps/test.ron", "--bench", "200"]).unwrap();
+        assert!(matches!(
+            cmd,
+            Command::Shot {
+                out: None,
+                bench: Some(200),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -133,9 +196,13 @@ mod tests {
 
     #[test]
     fn errors_are_reported() {
-        assert!(p(&["--shot", "test"]).is_err(), "fehlendes --out");
+        assert!(p(&["--shot", "test"]).is_err(), "weder --out noch --bench");
         assert!(p(&["--shot"]).is_err(), "fehlender Wert");
         assert!(p(&["--out", "x.png"]).is_err(), "--out ohne --shot");
+        assert!(p(&["--bench", "10"]).is_err(), "--bench ohne --shot");
+        assert!(p(&["--shot", "test", "--bench", "0"]).is_err());
+        assert!(p(&["--shot", "test", "--bench", "x"]).is_err());
+        assert!(p(&["--shot", "test", "--out", "a.png", "--no-vsync"]).is_err());
         assert!(p(&["--bogus"]).is_err());
         assert!(p(&["test", "noch-eins"]).is_err());
         assert!(p(&["--cam", "1,2"]).is_err());

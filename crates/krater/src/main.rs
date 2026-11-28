@@ -2,18 +2,24 @@ mod cli;
 
 use cli::{Command, Scene};
 use glam::IVec3;
+use krater_engine::assets::{RenderAssets, assets_dir};
 use krater_engine::camera::FlyCamera;
 use krater_engine::config::RenderResolution;
+use krater_engine::lighting::Lighting;
 use krater_engine::map::Map;
-use krater_engine::mesh::ChunkMeshes;
-use krater_engine::{bake, meshing, terrain, testscene};
+use krater_engine::scene::Scene as SceneData;
+use krater_engine::{app, bake, meshing, shot, terrain, testscene};
 use std::process::ExitCode;
 use std::time::Instant;
 
-/// Baut die Meshes einer Szene und liefert die passende Startkamera.
-fn load_scene(scene: &Scene) -> Result<(ChunkMeshes, FlyCamera), String> {
+/// Baut Meshes, Licht und Startkamera einer Szene.
+fn load_scene(scene: &Scene) -> Result<SceneData, String> {
     match scene {
-        Scene::Test => Ok((vec![(IVec3::ZERO, testscene::build())], FlyCamera::default())),
+        Scene::Test => Ok(SceneData {
+            meshes: vec![(IVec3::ZERO, testscene::build())],
+            lighting: Lighting::outdoor(),
+            camera: FlyCamera::default(),
+        }),
         Scene::Huegel => {
             let t = Instant::now();
             let world = terrain::build();
@@ -30,7 +36,11 @@ fn load_scene(scene: &Scene) -> Result<(ChunkMeshes, FlyCamera), String> {
                 s.per_meshed_chunk.as_secs_f64() * 1e6,
                 s.triangles
             );
-            Ok((meshes, terrain::start_camera()))
+            Ok(SceneData {
+                meshes,
+                lighting: Lighting::outdoor(),
+                camera: terrain::start_camera(),
+            })
         }
         Scene::Map(path) => {
             let map = Map::load(path)?;
@@ -50,7 +60,11 @@ fn load_scene(scene: &Scene) -> Result<(ChunkMeshes, FlyCamera), String> {
                 s.triangles,
                 s.meshed_chunks
             );
-            Ok((meshes, map.start_camera()))
+            Ok(SceneData {
+                meshes,
+                lighting: map.lighting(),
+                camera: map.start_camera(),
+            })
         }
     }
 }
@@ -62,26 +76,59 @@ fn run(cmd: Command) -> Result<(), String> {
             println!("{}", cli::USAGE);
             Ok(())
         }
-        Command::Play { scene, camera } => {
-            let (meshes, start) = load_scene(&scene)?;
-            krater_engine::app::run(meshes, camera.unwrap_or(start), res).map_err(|e| e.to_string())
+        Command::Play {
+            scene,
+            camera,
+            dither,
+            vsync,
+        } => {
+            let mut data = load_scene(&scene)?;
+            if let Some(c) = camera {
+                data.camera = c;
+            }
+            let assets = RenderAssets::load(&assets_dir())?;
+            app::run(data, assets, res, app::Options { dither, vsync }).map_err(|e| e.to_string())
         }
-        Command::Shot { scene, camera, out } => {
-            let (meshes, start) = load_scene(&scene)?;
-            let camera = camera.unwrap_or(start);
-            let report = krater_engine::shot::render_png(&meshes, &camera, res, &out).map_err(|e| e.to_string())?;
-            let triangles: usize = meshes.iter().map(|(_, m)| m.triangle_count()).sum();
-            println!(
-                "krater: {} geschrieben ({}x{}, {} Dreiecke in {} Meshes, Rendern+Readback {:.1} ms, {}{})",
-                out.display(),
-                report.width,
-                report.height,
-                triangles,
-                meshes.len(),
-                report.render_time.as_secs_f64() * 1000.0,
-                report.adapter,
-                if report.fallback { ", Fallback" } else { "" }
-            );
+        Command::Shot {
+            scene,
+            camera,
+            dither,
+            out,
+            bench,
+        } => {
+            let data = load_scene(&scene)?;
+            let camera = camera.unwrap_or(data.camera);
+            let assets = RenderAssets::load(&assets_dir())?;
+            if let Some(out) = out {
+                let report = shot::render_png(&data, &assets, &camera, res, dither, &out).map_err(|e| e.to_string())?;
+                println!(
+                    "krater: {} geschrieben ({}x{}, {} Dreiecke in {} Meshes, Rendern+Readback {:.1} ms, {}{}{})",
+                    out.display(),
+                    report.width,
+                    report.height,
+                    data.triangle_count(),
+                    data.meshes.len(),
+                    report.render_time.as_secs_f64() * 1000.0,
+                    report.adapter,
+                    if report.fallback { ", Fallback" } else { "" },
+                    if dither { ", Dithering" } else { "" }
+                );
+            }
+            if let Some(frames) = bench {
+                let b = shot::bench(&data, &assets, &camera, res, dither, frames, cli::BENCH_WINDOW)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "krater: Bench {} Bilder auf {}x{}: Mittel {:.3} ms, min {:.3} ms, max {:.3} ms ({:.0} fps), {}",
+                    b.frames,
+                    b.window.0,
+                    b.window.1,
+                    b.avg_ms,
+                    b.min_ms,
+                    b.max_ms,
+                    1000.0 / b.avg_ms,
+                    b.adapter
+                );
+            }
             Ok(())
         }
     }

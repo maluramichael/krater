@@ -1,11 +1,13 @@
-//! Headless-Screenshot: Szene offscreen ins Low-Res-Ziel rendern, zurücklesen, als PNG schreiben.
+//! Headless: Szene offscreen ins Low-Res-Ziel rendern, zurücklesen, als PNG schreiben. Dazu ein
+//! Benchmark für die Frame-Zeit mit Blit in ein Offscreen-Ziel in Fenstergröße (z. B. 1080p).
 //! Braucht kein Fenster und läuft auch in SSH-Sessions (notfalls auf dem Fallback-Adapter).
 
+use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::gpu::{Gpu, GpuError, new_instance};
-use crate::mesh::ChunkMeshes;
-use crate::render::SceneRenderer;
+use crate::render::{Blitter, SceneRenderer, blit_viewport};
+use crate::scene::Scene;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -38,18 +40,26 @@ pub struct ShotReport {
     pub render_time: Duration,
 }
 
-/// Rendert `meshes` aus `camera` und speichert ein PNG in Low-Res-Größe nach `out`.
-pub fn render_png(
-    meshes: &ChunkMeshes,
+fn renderer(gpu: &Gpu, scene: &Scene, assets: &RenderAssets, res: RenderResolution, dither: bool) -> SceneRenderer {
+    let mut r = SceneRenderer::new(&gpu.device, &gpu.queue, res, assets);
+    for (key, mesh) in &scene.meshes {
+        r.upload(&gpu.device, *key, mesh);
+    }
+    r.set_lighting(scene.lighting.clone());
+    r.set_dither(dither);
+    r
+}
+
+/// Rendert das Low-Res-Bild und liest es als dichte RGBA-Bytes zurück.
+pub fn render_rgba(
+    scene: &Scene,
+    assets: &RenderAssets,
     camera: &FlyCamera,
     res: RenderResolution,
-    out: &Path,
-) -> Result<ShotReport, GpuError> {
+    dither: bool,
+) -> Result<(Vec<u8>, ShotReport), GpuError> {
     let gpu = Gpu::new(new_instance(), None)?;
-    let mut scene = SceneRenderer::new(&gpu.device, res);
-    for (key, mesh) in meshes {
-        scene.upload(&gpu.device, *key, mesh);
-    }
+    let r = renderer(&gpu, scene, assets, res, dither);
 
     let padded = padded_bytes_per_row(res.width);
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -61,10 +71,10 @@ pub fn render_png(
 
     let start = Instant::now();
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    scene.draw(&gpu.queue, &mut encoder, camera);
+    r.draw(&gpu.queue, &mut encoder, camera);
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: scene.color_texture(),
+            texture: r.color_texture(),
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -102,8 +112,26 @@ pub fn render_png(
         unpad_rows(&view, res.width, res.height, padded)
     };
     readback.unmap();
-    let render_time = start.elapsed();
+    let report = ShotReport {
+        width: res.width,
+        height: res.height,
+        adapter: gpu.adapter.get_info().name,
+        fallback: gpu.fallback,
+        render_time: start.elapsed(),
+    };
+    Ok((pixels, report))
+}
 
+/// Rendert und speichert ein PNG in Low-Res-Größe nach `out`.
+pub fn render_png(
+    scene: &Scene,
+    assets: &RenderAssets,
+    camera: &FlyCamera,
+    res: RenderResolution,
+    dither: bool,
+    out: &Path,
+) -> Result<ShotReport, GpuError> {
+    let (pixels, report) = render_rgba(scene, assets, camera, res, dither)?;
     let img = image::RgbaImage::from_raw(res.width, res.height, pixels)
         .ok_or_else(|| GpuError("Pixelpuffer hat falsche Größe".into()))?;
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -111,19 +139,83 @@ pub fn render_png(
     }
     img.save(out)
         .map_err(|e| GpuError(format!("PNG {} nicht geschrieben: {e}", out.display())))?;
+    Ok(report)
+}
 
-    Ok(ShotReport {
-        width: res.width,
-        height: res.height,
+/// Messwerte des Benchmarks in Millisekunden.
+#[derive(Debug, Clone)]
+pub struct BenchReport {
+    pub frames: u32,
+    pub window: (u32, u32),
+    pub avg_ms: f64,
+    pub min_ms: f64,
+    pub max_ms: f64,
+    pub adapter: String,
+}
+
+/// Rendert `frames` Bilder komplett (Szene, Palette, Blit in ein Ziel der Größe `window`) und
+/// wartet nach jedem auf die GPU. Gemessen wird die Wandzeit pro Bild, ohne VSync.
+pub fn bench(
+    scene: &Scene,
+    assets: &RenderAssets,
+    camera: &FlyCamera,
+    res: RenderResolution,
+    dither: bool,
+    frames: u32,
+    window: (u32, u32),
+) -> Result<BenchReport, GpuError> {
+    let gpu = Gpu::new(new_instance(), None)?;
+    let r = renderer(&gpu, scene, assets, res, dither);
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("bench-window"),
+        size: wgpu::Extent3d {
+            width: window.0,
+            height: window.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let blitter = Blitter::new(&gpu.device, format, r.color_view());
+    let viewport = blit_viewport(res, window.0, window.1);
+
+    let mut times = Vec::with_capacity(frames as usize);
+    // Ein Aufwärmbild, damit Pipeline-Erzeugung und erste Uploads nicht mitzählen.
+    for i in 0..=frames {
+        let t = Instant::now();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        r.draw(&gpu.queue, &mut encoder, camera);
+        blitter.draw(&mut encoder, &view, viewport);
+        gpu.queue.submit([encoder.finish()]);
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| GpuError(format!("GPU-Wartezeit fehlgeschlagen: {e}")))?;
+        if i > 0 {
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let n = times.len().max(1) as f64;
+    Ok(BenchReport {
+        frames,
+        window,
+        avg_ms: times.iter().sum::<f64>() / n,
+        min_ms: times.iter().copied().fold(f64::INFINITY, f64::min),
+        max_ms: times.iter().copied().fold(0.0, f64::max),
         adapter: gpu.adapter.get_info().name,
-        fallback: gpu.fallback,
-        render_time,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lighting::Lighting;
+    use std::collections::HashSet;
 
     #[test]
     fn padding_rounds_up_to_256() {
@@ -141,5 +233,38 @@ mod tests {
         ];
         let out = unpad_rows(&data, 2, 2, 12);
         assert_eq!(out, (1..=16).collect::<Vec<u8>>());
+    }
+
+    /// Ende-zu-Ende auf der GPU: Jedes Pixel des fertigen Bilds ist eine Palettenfarbe, mit und ohne
+    /// Dithering. Ohne GPU-Adapter (auch kein Fallback) wird der Test übersprungen.
+    #[test]
+    fn rendered_image_uses_only_palette_colors() {
+        let assets = RenderAssets::load(&crate::assets::assets_dir()).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/test.ron");
+        let map = crate::map::Map::load(&path).unwrap();
+        let (meshes, _) = crate::meshing::mesh_world(&crate::bake::bake(&map));
+        let mut lighting = map.lighting();
+        lighting.sun_color = Lighting::outdoor().sun_color;
+        let scene = Scene {
+            meshes,
+            lighting,
+            camera: map.start_camera(),
+        };
+        let pal: HashSet<[u8; 3]> = assets.palette.iter().copied().collect();
+        let res = RenderResolution { width: 160, height: 90 };
+        for dither in [false, true] {
+            let (px, _) = match render_rgba(&scene, &assets, &scene.camera, res, dither) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("übersprungen, keine GPU: {e}");
+                    return;
+                }
+            };
+            let colors: HashSet<[u8; 3]> = px.chunks(4).map(|p| [p[0], p[1], p[2]]).collect();
+            assert!(colors.len() > 4, "Bild ist fast einfarbig");
+            for c in colors {
+                assert!(pal.contains(&c), "{c:?} ist keine Palettenfarbe (dither {dither})");
+            }
+        }
     }
 }

@@ -63,9 +63,18 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 - Licht: Vertex-Licht aus wenigen Punktlichtern plus Umgebungslicht, Ambient Occlusion aus dem SDF. Linearer Nebel.
 - **Headless-Modus:** `krater --shot <map> --cam x,y,z,yaw,pitch --out bild.png` rendert offscreen ins Low-Res-Ziel und schreibt ein PNG. Das ist der Sichtnachweis für jede Karte, auch aus Sessions ohne Fenster.
 
+Umsetzung (K-05):
+
+- Drei Pässe: Szene in ein lineares `Rgba16Float`-Ziel, Post-Pass mit Palette in ein `Rgba8Unorm`-Ziel (enthält exakt die sRGB-Bytes der Palette, so landen sie unverändert im PNG), Blit aufs Fenster. Das Fenster bevorzugt ein Surface-Format ohne sRGB, sonst rechnet der Blit zurück.
+- Texturen: `texture_2d_array` aus `assets/textures` in der Reihenfolge von `material::TEXTURE_LAYERS`, Material-ID `m` nutzt Layer `m - 1`. Projektion nach der dominanten Achse der Flächennormale (Box-Mapping), eine Kachel auf 2 m, Nearest, keine Mipmaps.
+- Licht pro Eckpunkt im Vertex-Shader: Umgebung mal AO, optional Sonne, bis zu 16 Punktlichter mit weichem Abfall `(1 - (d/r)²)²`. AO wird beim Meshen pro Zellen-Eckpunkt aus dem SDF berechnet (fünf Schritte entlang des Gradienten), deshalb ist sie über Chunkgrenzen stetig.
+- Post-Pass: linear nach sRGB, optional Bayer-4x4-Dithering (Streuung 20 Stufen), dann die nächste der 64 Palettenfarben mit derselben Gewichtung wie in `tools/texgen`.
+- Schalter: `--dither` (im Fenster F2), `--no-vsync` im Fenster, `--shot <szene> --bench N` misst die Frame-Zeit offscreen mit Blit auf 1920x1080.
+- Karten setzen Licht und Nebel über `ambient`, `sun: Some(Sun(dir, color))` und `fog: Fog(color, start, end)`. Ohne Angabe: dunkles Umgebungslicht, keine Sonne, dunkler Nebel. Die Testszenen `huegel` und `test` nutzen ein Außenlicht mit Sonne.
+
 ## Module
 
-Stand K-03. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-05. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -83,13 +92,16 @@ Stand K-03. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
 | `gpu` | Instanz, Adapter, Device. Ohne Adapter zweiter Versuch mit `force_fallback_adapter`, `KRATER_FORCE_FALLBACK=1` erzwingt ihn |
-| `render` | Szenen-Pass ins Low-Res-Ziel (Farbe sRGB, Tiefe), ein GPU-Puffer pro Chunk-Mesh, Blit mit Nearest-Filter und ganzzahliger Skalierung aufs Fenster |
-| `shot` | Headless: offscreen rendern, zurücklesen, PNG schreiben |
+| `assets` | Palette und Texturen aus `assets/` laden (`KRATER_ASSETS` überschreibt den Ordner) |
+| `lighting` | Umgebungslicht, Sonne, Punktlichter, Nebel einer Szene |
+| `scene` | Darstellbare Szene: Meshes, Licht, Startkamera |
+| `render` | Szenen-Pass (Triplanar, Vertex-Licht, AO, Nebel), Post-Pass (Palette, Dithering), Blit mit Nearest-Filter und ganzzahliger Skalierung, ein GPU-Puffer pro Chunk-Mesh |
+| `shot` | Headless: offscreen rendern, zurücklesen, PNG schreiben, Frame-Zeit messen |
 | `app` | winit-Fenster, Surface, Eingabe, Fly-Steuerung |
 | `tools/texgen` | Texturgenerator (eigenes Binary): Palette, periodisches Rauschen, Texturen, Übersicht, Nahtprüfung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
-Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps und die aktuelle Kamera im `--cam`-Format.
+Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, F2 Dithering, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
 
 Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `huegel` (Standard) und `test`.
 
