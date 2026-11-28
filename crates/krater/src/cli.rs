@@ -4,17 +4,18 @@ use krater_engine::camera::FlyCamera;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
-krater [<karte|test>] [--cam x,y,z,yaw,pitch]
-krater --shot <karte|test> [--cam x,y,z,yaw,pitch] --out bild.png
+krater [<szene>] [--cam x,y,z,yaw,pitch]
+krater --shot <szene> [--cam x,y,z,yaw,pitch] --out bild.png
 
-  <karte|test>   Szene. Bis das Levelformat steht, gibt es nur `test` (Würfelgitter).
-  --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard 0,4,0,0,0).
+  <szene>        `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter). Karten kommen mit dem Levelformat.
+  --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
   --shot         Ohne Fenster rendern und ein PNG in interner Auflösung schreiben.
   --out          Zieldatei für --shot.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scene {
     Test,
+    Huegel,
     Map(PathBuf),
 }
 
@@ -22,21 +23,21 @@ pub enum Scene {
 pub enum Command {
     Play {
         scene: Scene,
-        camera: FlyCamera,
+        camera: Option<FlyCamera>,
     },
     Shot {
         scene: Scene,
-        camera: FlyCamera,
+        camera: Option<FlyCamera>,
         out: PathBuf,
     },
     Help,
 }
 
 fn scene_from(arg: &str) -> Scene {
-    if arg == "test" {
-        Scene::Test
-    } else {
-        Scene::Map(PathBuf::from(arg))
+    match arg {
+        "test" => Scene::Test,
+        "huegel" => Scene::Huegel,
+        _ => Scene::Map(PathBuf::from(arg)),
     }
 }
 
@@ -45,7 +46,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut args = args.into_iter();
     let mut shot: Option<Scene> = None;
     let mut scene: Option<Scene> = None;
-    let mut camera = FlyCamera::default();
+    let mut camera = None;
     let mut out: Option<PathBuf> = None;
 
     while let Some(arg) = args.next() {
@@ -53,7 +54,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "--shot" => shot = Some(scene_from(&value("--shot")?)),
-            "--cam" => camera = FlyCamera::parse(&value("--cam")?)?,
+            "--cam" => camera = Some(FlyCamera::parse(&value("--cam")?)?),
             "--out" => out = Some(PathBuf::from(value("--out")?)),
             s if s.starts_with('-') => return Err(format!("unbekannte Option {s}")),
             s if scene.is_none() => scene = Some(scene_from(s)),
@@ -78,7 +79,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 return Err("--out gibt es nur zusammen mit --shot".into());
             }
             Ok(Command::Play {
-                scene: scene.unwrap_or(Scene::Test),
+                scene: scene.unwrap_or(Scene::Huegel),
                 camera,
             })
         }
@@ -95,14 +96,18 @@ mod tests {
     }
 
     #[test]
-    fn no_args_plays_test_scene() {
+    fn no_args_plays_hills_with_scene_camera() {
         assert_eq!(
             p(&[]).unwrap(),
             Command::Play {
-                scene: Scene::Test,
-                camera: FlyCamera::default()
+                scene: Scene::Huegel,
+                camera: None
             }
         );
+        assert!(matches!(
+            p(&["test"]).unwrap(),
+            Command::Play { scene: Scene::Test, .. }
+        ));
     }
 
     #[test]
@@ -112,7 +117,7 @@ mod tests {
             cmd,
             Command::Shot {
                 scene: Scene::Test,
-                camera: FlyCamera::new(Vec3::new(1.0, 2.0, 3.0), 45.0, -10.0),
+                camera: Some(FlyCamera::new(Vec3::new(1.0, 2.0, 3.0), 45.0, -10.0)),
                 out: PathBuf::from("a/b.png"),
             }
         );

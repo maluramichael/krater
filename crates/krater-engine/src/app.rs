@@ -6,8 +6,8 @@
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::gpu::{Gpu, new_instance};
+use crate::mesh::ChunkMeshes;
 use crate::render::{Blitter, SceneRenderer, blit_viewport};
-use crate::testscene::Mesh;
 use glam::Vec3;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -24,11 +24,11 @@ const FAST_FACTOR: f32 = 4.0;
 const MOUSE_DEG_PER_PIXEL: f32 = 0.12;
 
 /// Öffnet das Fenster und läuft, bis es geschlossen wird.
-pub fn run(mesh: Mesh, camera: FlyCamera, res: RenderResolution) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(meshes: ChunkMeshes, camera: FlyCamera, res: RenderResolution) -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        mesh,
+        meshes,
         camera,
         res,
         state: None,
@@ -42,7 +42,7 @@ pub fn run(mesh: Mesh, camera: FlyCamera, res: RenderResolution) -> Result<(), B
 }
 
 struct App {
-    mesh: Mesh,
+    meshes: ChunkMeshes,
     camera: FlyCamera,
     res: RenderResolution,
     state: Option<State>,
@@ -64,7 +64,7 @@ struct State {
 }
 
 impl State {
-    fn new(event_loop: &ActiveEventLoop, mesh: &Mesh, res: RenderResolution) -> Result<Self, String> {
+    fn new(event_loop: &ActiveEventLoop, meshes: &ChunkMeshes, res: RenderResolution) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title("krater")
             .with_inner_size(PhysicalSize::new(res.width * 3, res.height * 3));
@@ -89,7 +89,10 @@ impl State {
         config.present_mode = wgpu::PresentMode::AutoVsync;
         surface.configure(&gpu.device, &config);
 
-        let scene = SceneRenderer::new(&gpu.device, res, mesh);
+        let mut scene = SceneRenderer::new(&gpu.device, res);
+        for (key, mesh) in meshes {
+            scene.upload(&gpu.device, *key, mesh);
+        }
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
         let now = Instant::now();
         Ok(Self {
@@ -193,7 +196,7 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match State::new(event_loop, &self.mesh, self.res) {
+        match State::new(event_loop, &self.meshes, self.res) {
             Ok(s) => self.state = Some(s),
             Err(e) => {
                 self.error = Some(e);

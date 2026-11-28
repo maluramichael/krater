@@ -57,22 +57,31 @@ Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, 
 
 ## Module
 
-Stand K-01. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-02. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
 | `config` | Eckwerte: Voxelgröße, Chunkgröße, interne Auflösung |
 | `camera` | Fly-Kamera (Position, Gier, Nickwinkel in Grad), View- und Projektionsmatrix, Parser für `--cam` |
-| `testscene` | Mesh-Typen (Eckpunkt mit flacher Normale und Farbe) und die Testszene: Schachbrettboden plus Würfelgitter |
+| `mesh` | Mesh-Typen: Eckpunkt mit flacher Normale, Farbe und Material-ID, Indexliste, `ChunkMeshes` (ein Mesh pro Chunk) |
+| `material` | Material-IDs (`u8`) und Grundfarben, bis es Texturen gibt |
+| `chunk` | SDF-Chunk 32³: Abstand `i8` (16 Einheiten pro Voxel, Band ±2 m, negativ = massiv), Material `u8`, einheitliche Chunks als ein Wert |
+| `world` | Chunks in einer HashMap, Zugriff über Voxelkoordinaten, Füllen aus einer SDF, Nachbarschaft 34³ fürs Meshen |
+| `meshing` | Surface Nets pro Chunk, flache Normalen pro Dreieck, Material pro Eckpunkt, nahtlos über Chunkgrenzen |
+| `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
+| `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
+| `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
 | `gpu` | Instanz, Adapter, Device. Ohne Adapter zweiter Versuch mit `force_fallback_adapter`, `KRATER_FORCE_FALLBACK=1` erzwingt ihn |
-| `render` | Szenen-Pass ins Low-Res-Ziel (Farbe sRGB, Tiefe), Blit mit Nearest-Filter und ganzzahliger Skalierung aufs Fenster |
+| `render` | Szenen-Pass ins Low-Res-Ziel (Farbe sRGB, Tiefe), ein GPU-Puffer pro Chunk-Mesh, Blit mit Nearest-Filter und ganzzahliger Skalierung aufs Fenster |
 | `shot` | Headless: offscreen rendern, zurücklesen, PNG schreiben |
 | `app` | winit-Fenster, Surface, Eingabe, Fly-Steuerung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot`, `--cam`, `--out` |
 
 Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps und die aktuelle Kamera im `--cam`-Format.
 
-Bis das Levelformat steht, kennt `--shot` nur die Szene `test`.
+Bis das Levelformat steht, kennen Fenster und `--shot` die Szenen `huegel` (Standard) und `test`.
+
+**Nahtlose Chunks:** Jede Voxelkante gehört dem Chunk ihres Startvoxels. Die Zellen am unteren Rand (Voxel -1) liest der Mesher aus den Nachbarn und rechnet sie dort bitgleich, deshalb passen die Ränder ohne Nachbearbeitung. Kanten am Weltrand gehören ungespeicherten Luft-Chunks, `mesh_world` mesht diese mit. Getestet über einen Kanten-Manifold-Check (jede gerichtete Kante genau einmal mit Gegenkante, Euler-Charakteristik 2) an einer Kugel über acht Chunks.
 
 ## Spieler und Waffen
 

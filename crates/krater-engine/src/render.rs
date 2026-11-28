@@ -4,9 +4,10 @@
 
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
-use crate::testscene::{Mesh, Vertex};
+use crate::mesh::{Mesh, Vertex};
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{IVec3, Vec3};
+use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 /// Farbformat des Low-Res-Ziels. sRGB, damit die Bytes direkt als PNG taugen.
@@ -15,8 +16,8 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Himmel und Nebel, lineares RGB.
 pub const SKY_COLOR: [f32; 3] = [0.32, 0.36, 0.42];
-pub const FOG_START_M: f32 = 20.0;
-pub const FOG_END_M: f32 = 70.0;
+pub const FOG_START_M: f32 = 35.0;
+pub const FOG_END_M: f32 = 120.0;
 pub const AMBIENT: f32 = 0.35;
 
 #[repr(C)]
@@ -37,13 +38,18 @@ pub struct SceneRenderer {
     pipeline: wgpu::RenderPipeline,
     globals: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
+    meshes: HashMap<IVec3, GpuMesh>,
+}
+
+/// Ein hochgeladenes Mesh (Chunk oder ganze Testszene).
+struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
 }
 
 impl SceneRenderer {
-    pub fn new(device: &wgpu::Device, res: RenderResolution, mesh: &Mesh) -> Self {
+    pub fn new(device: &wgpu::Device, res: RenderResolution) -> Self {
         let size = wgpu::Extent3d {
             width: res.width,
             height: res.height,
@@ -118,7 +124,7 @@ impl SceneRenderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32],
                 })],
             },
             primitive: wgpu::PrimitiveState {
@@ -143,17 +149,6 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("scene-vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("scene-indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-
         Self {
             res,
             color_view: color.create_view(&Default::default()),
@@ -162,10 +157,39 @@ impl SceneRenderer {
             pipeline,
             globals,
             globals_bind,
-            vertices,
-            indices,
-            index_count: mesh.indices.len() as u32,
+            meshes: HashMap::new(),
         }
+    }
+
+    /// Lädt das Mesh für `key` hoch und ersetzt ein vorhandenes. Ein leeres Mesh entfernt den Eintrag.
+    pub fn upload(&mut self, device: &wgpu::Device, key: IVec3, mesh: &Mesh) {
+        if mesh.is_empty() {
+            self.meshes.remove(&key);
+            return;
+        }
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("chunk-vertices"),
+            contents: bytemuck::cast_slice(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("chunk-indices"),
+            contents: bytemuck::cast_slice(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        self.meshes.insert(
+            key,
+            GpuMesh {
+                vertices,
+                indices,
+                index_count: mesh.indices.len() as u32,
+            },
+        );
+    }
+
+    /// Anzahl hochgeladener Meshes.
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
     }
 
     pub fn resolution(&self) -> RenderResolution {
@@ -223,9 +247,11 @@ impl SceneRenderer {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.globals_bind, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, 0..1);
+        for m in self.meshes.values() {
+            pass.set_vertex_buffer(0, m.vertices.slice(..));
+            pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..m.index_count, 0, 0..1);
+        }
     }
 }
 

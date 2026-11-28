@@ -2,78 +2,8 @@
 //!
 //! Dient als Sichtprüfung für Renderer, Kamera und `--shot`, bis es Karten gibt.
 
-use bytemuck::{Pod, Zeroable};
+use crate::mesh::Mesh;
 use glam::Vec3;
-
-/// Eckpunkt mit flacher Normale (pro Fläche) und Farbe in linearem RGB.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct Vertex {
-    pub position: [f32; 3],
-    pub normal: [f32; 3],
-    pub color: [f32; 3],
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct Mesh {
-    pub vertices: Vec<Vertex>,
-    pub indices: Vec<u32>,
-}
-
-impl Mesh {
-    /// Ein Viereck aus vier Ecken gegen den Uhrzeigersinn (von außen gesehen).
-    fn push_quad(&mut self, corners: [Vec3; 4], normal: Vec3, color: [f32; 3]) {
-        let base = self.vertices.len() as u32;
-        for c in corners {
-            self.vertices.push(Vertex {
-                position: c.to_array(),
-                normal: normal.to_array(),
-                color,
-            });
-        }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-
-    /// Achsparallele Box von `min` bis `max`, sechs Flächen mit eigenen Normalen.
-    pub fn push_box(&mut self, min: Vec3, max: Vec3, color: [f32; 3]) {
-        let (a, b) = (min, max);
-        let p = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
-        // +Y oben, -Y unten
-        self.push_quad(
-            [p(a.x, b.y, b.z), p(b.x, b.y, b.z), p(b.x, b.y, a.z), p(a.x, b.y, a.z)],
-            Vec3::Y,
-            color,
-        );
-        self.push_quad(
-            [p(a.x, a.y, a.z), p(b.x, a.y, a.z), p(b.x, a.y, b.z), p(a.x, a.y, b.z)],
-            Vec3::NEG_Y,
-            color,
-        );
-        // +X, -X
-        self.push_quad(
-            [p(b.x, a.y, b.z), p(b.x, a.y, a.z), p(b.x, b.y, a.z), p(b.x, b.y, b.z)],
-            Vec3::X,
-            color,
-        );
-        self.push_quad(
-            [p(a.x, a.y, a.z), p(a.x, a.y, b.z), p(a.x, b.y, b.z), p(a.x, b.y, a.z)],
-            Vec3::NEG_X,
-            color,
-        );
-        // +Z, -Z
-        self.push_quad(
-            [p(a.x, a.y, b.z), p(b.x, a.y, b.z), p(b.x, b.y, b.z), p(a.x, b.y, b.z)],
-            Vec3::Z,
-            color,
-        );
-        self.push_quad(
-            [p(b.x, a.y, a.z), p(a.x, a.y, a.z), p(a.x, b.y, a.z), p(b.x, b.y, a.z)],
-            Vec3::NEG_Z,
-            color,
-        );
-    }
-}
 
 /// Würfel pro Kante des Gitters.
 pub const GRID_CELLS: i32 = 16;

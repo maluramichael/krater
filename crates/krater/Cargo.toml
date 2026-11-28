@@ -7,8 +7,6 @@ publish.workspace = true
 
 [dependencies]
 krater-engine = { path = "../krater-engine" }
-
-[dev-dependencies]
 glam = "0.34.3"
 
 [lints]

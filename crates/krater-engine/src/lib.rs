@@ -4,8 +4,15 @@
 
 pub mod app;
 pub mod camera;
+pub mod chunk;
 pub mod config;
 pub mod gpu;
+pub mod material;
+pub mod mesh;
+pub mod meshing;
+pub mod noise;
 pub mod render;
 pub mod shot;
+pub mod terrain;
 pub mod testscene;
+pub mod world;

@@ -4,8 +4,8 @@
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::gpu::{Gpu, GpuError, new_instance};
+use crate::mesh::ChunkMeshes;
 use crate::render::SceneRenderer;
-use crate::testscene::Mesh;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -38,10 +38,18 @@ pub struct ShotReport {
     pub render_time: Duration,
 }
 
-/// Rendert `mesh` aus `camera` und speichert ein PNG in Low-Res-Größe nach `out`.
-pub fn render_png(mesh: &Mesh, camera: &FlyCamera, res: RenderResolution, out: &Path) -> Result<ShotReport, GpuError> {
+/// Rendert `meshes` aus `camera` und speichert ein PNG in Low-Res-Größe nach `out`.
+pub fn render_png(
+    meshes: &ChunkMeshes,
+    camera: &FlyCamera,
+    res: RenderResolution,
+    out: &Path,
+) -> Result<ShotReport, GpuError> {
     let gpu = Gpu::new(new_instance(), None)?;
-    let scene = SceneRenderer::new(&gpu.device, res, mesh);
+    let mut scene = SceneRenderer::new(&gpu.device, res);
+    for (key, mesh) in meshes {
+        scene.upload(&gpu.device, *key, mesh);
+    }
 
     let padded = padded_bytes_per_row(res.width);
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
