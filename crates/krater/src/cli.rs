@@ -13,6 +13,7 @@ krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [-
   --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
   --shot         Ohne Fenster rendern.
   --krater ...   Vor dem Bild einen Krater sprengen (Mitte in Metern, Grundradius), mehrfach möglich.
+                 Mit --sim, --warten oder einer Waffe läuft er durchs Spiel: Was danach keinen Halt hat, stürzt ein.
   --waffe N      Waffe 1 bis 4 (Sturmgewehr, Raketenwerfer, Haftladung, Bohrer) mit Viewmodel und HUD zeigen.
   --feuer S      Nach --sim/--walk S Sekunden mit der Waffe feuern.
   --warten S     Danach S Sekunden ohne Eingabe weiterlaufen lassen (Projektile fliegen, Funken verglühen).

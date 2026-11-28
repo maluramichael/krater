@@ -217,8 +217,7 @@ impl State {
             return;
         };
         self.craters += 1;
-        let r = game.world.carve(hit, radius, 1_000_000 + self.craters);
-        game.remesh.push(r.dirty);
+        game.carve(hit, radius, 1_000_000 + self.craters);
     }
 
     /// Neu-Meshen im Zeitbudget und hochladen.

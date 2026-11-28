@@ -114,7 +114,8 @@ fn run(cmd: Command) -> Result<(), String> {
             if let Some(c) = camera {
                 data.camera = c;
             }
-            for (i, (center, radius)) in craters.iter().enumerate() {
+            let game_mode = sim.is_some() || weapon.is_some() || fire > 0.0 || wait > 0.0 || detonate;
+            for (i, (center, radius)) in craters.iter().enumerate().filter(|_| !game_mode) {
                 let r = data
                     .carve(glam::Vec3::from(*center), *radius, i as u32 + 1)
                     .ok_or("--krater braucht eine Szene mit Welt (Karte oder huegel)")?;
@@ -137,7 +138,7 @@ fn run(cmd: Command) -> Result<(), String> {
             let mut camera = data.camera;
             let assets = RenderAssets::load(&assets_dir())?;
             let mut extras = FrameExtras::default();
-            if sim.is_some() || weapon.is_some() || fire > 0.0 || wait > 0.0 || detonate {
+            if game_mode {
                 let world = data
                     .world
                     .clone()
@@ -159,6 +160,23 @@ fn run(cmd: Command) -> Result<(), String> {
                         cycle: 0,
                     },
                 };
+                // Mit Simulation laufen Krater durchs Spiel, dann stürzt ein, was keinen Halt mehr hat.
+                for (i, (center, radius)) in craters.iter().enumerate() {
+                    let r = game.carve(glam::Vec3::from(*center), *radius, i as u32 + 1);
+                    let c = game.last_collapse.as_ref().expect("carve setzt den Einsturz");
+                    println!(
+                        "krater: Krater {} bei {:?}, Radius {:.2} m, {} Voxel weg, Abtrag {:.1} ms, Flood-Fill {} Voxel in {:.2} ms, {} Trümmer mit {} Voxeln",
+                        i + 1,
+                        center,
+                        r.radius,
+                        r.removed,
+                        r.time.as_secs_f64() * 1000.0,
+                        c.visited,
+                        c.flood.as_secs_f64() * 1000.0,
+                        c.pieces,
+                        c.voxels
+                    );
+                }
                 let ticks = |s: f32| (s / TICK).round() as usize;
                 let (idle, walk) = sim.unwrap_or((0.0, 0.0));
                 for _ in 0..ticks(idle) {
@@ -191,7 +209,7 @@ fn run(cmd: Command) -> Result<(), String> {
                 let p = &game.player;
                 println!(
                     "krater: Spieler nach {idle} s + {walk} s, {fire} s Feuer{}: Füße {:.2},{:.2},{:.2}, Boden {}, v {:.2} m/s, \
-                     Munition {:?}, Remesh {chunks} Chunks in {:.1} ms",
+                     Munition {:?}, Trümmer {}, Remesh {chunks} Chunks in {:.1} ms",
                     if detonate { ", gezündet" } else { "" },
                     p.position.x,
                     p.position.y,
@@ -199,6 +217,7 @@ fn run(cmd: Command) -> Result<(), String> {
                     if p.on_ground { "ja" } else { "nein" },
                     p.velocity.length(),
                     game.weapons.ammo,
+                    game.debris.len(),
                     t.elapsed().as_secs_f64() * 1000.0
                 );
                 extras = game.extras(&camera, weapon.is_some(), (res.width, res.height), &assets.palette);

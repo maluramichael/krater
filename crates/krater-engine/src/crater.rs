@@ -120,6 +120,37 @@ pub struct CarveResult {
     /// Chunks, deren Meshes neu gebaut werden müssen.
     pub dirty: Vec<IVec3>,
     pub time: Duration,
+    /// Einschlagpunkt.
+    pub center: Vec3,
+    /// Untersuchter Voxelquader (inklusive), außerhalb hat sich nichts geändert.
+    pub lo: IVec3,
+    pub hi: IVec3,
+}
+
+/// Chunks, deren Mesh von Änderungen im Voxelquader `lo..=hi` abhängt (Zellrand und AO-Reichweite),
+/// sortiert nach Abstand zu `center`, nah zuerst.
+pub fn dirty_chunks(lo: IVec3, hi: IVec3, center: Vec3) -> Vec<IVec3> {
+    let mut dirty: Vec<IVec3> = Vec::new();
+    if lo.x > hi.x {
+        return dirty;
+    }
+    let reach = (DEPENDENCY_M / VOXEL_SIZE).ceil() as i32 + 1;
+    let (clo, _) = split(lo - IVec3::splat(reach));
+    let (chi, _) = split(hi + IVec3::splat(reach));
+    for z in clo.z..=chi.z {
+        for y in clo.y..=chi.y {
+            for x in clo.x..=chi.x {
+                dirty.push(IVec3::new(x, y, z));
+            }
+        }
+    }
+    let chunk_m = VOXEL_SIZE * CHUNK_VOXELS as f32;
+    dirty.sort_by(|a, b| {
+        let da = (a.as_vec3() + 0.5) * chunk_m - center;
+        let db = (b.as_vec3() + 0.5) * chunk_m - center;
+        da.length_squared().total_cmp(&db.length_squared())
+    });
+    dirty
 }
 
 /// Material am Einschlag: das massive, nicht feste Voxel, das dem Mittelpunkt am nächsten liegt (bis 1 m),
@@ -237,32 +268,17 @@ impl World {
 
         // Ein Chunk-Mesh liest einen Voxel Rand, die AO reicht 1,5 m weit: Alle Chunks, deren Bereich
         // samt dieser Reichweite die relevanten Änderungen berührt, neu meshen.
-        let mut dirty: Vec<IVec3> = Vec::new();
-        if sig_lo.x <= sig_hi.x {
-            let reach = (DEPENDENCY_M / VOXEL_SIZE).ceil() as i32 + 1;
-            let (clo, _) = split(sig_lo - IVec3::splat(reach));
-            let (chi, _) = split(sig_hi + IVec3::splat(reach));
-            for z in clo.z..=chi.z {
-                for y in clo.y..=chi.y {
-                    for x in clo.x..=chi.x {
-                        dirty.push(IVec3::new(x, y, z));
-                    }
-                }
-            }
-        }
         // Nah am Einschlag zuerst, damit das Wichtigste im ersten Frame fertig ist.
-        let chunk_m = VOXEL_SIZE * CHUNK_VOXELS as f32;
-        dirty.sort_by(|a, b| {
-            let da = (a.as_vec3() + 0.5) * chunk_m - center;
-            let db = (b.as_vec3() + 0.5) * chunk_m - center;
-            da.length_squared().total_cmp(&db.length_squared())
-        });
+        let dirty = dirty_chunks(sig_lo, sig_hi, center);
         CarveResult {
             radius: r,
             material: mat,
             removed,
             dirty,
             time: start.elapsed(),
+            center,
+            lo: vlo,
+            hi: vhi,
         }
     }
 

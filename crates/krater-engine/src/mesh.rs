@@ -31,6 +31,13 @@ impl Mesh {
         self.indices.len() / 3
     }
 
+    /// Hängt `other` an.
+    pub fn append(&mut self, other: &Mesh) {
+        let base = self.vertices.len() as u32;
+        self.vertices.extend_from_slice(&other.vertices);
+        self.indices.extend(other.indices.iter().map(|i| i + base));
+    }
+
     /// Dreieck mit eigener, flacher Normale aus der Wicklung (gegen den Uhrzeigersinn = Vorderseite).
     /// Entartete Dreiecke (Fläche 0) bekommen `fallback` als Normale.
     pub fn push_flat_triangle(&mut self, p: [Vec3; 3], ao: [f32; 3], fallback: Vec3, color: [f32; 3], material: u32) {

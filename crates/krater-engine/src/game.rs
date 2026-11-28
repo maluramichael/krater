@@ -3,6 +3,7 @@
 
 use crate::camera::FlyCamera;
 use crate::crater::RemeshQueue;
+use crate::debris::{CollapseReport, Debris};
 use crate::player::{Player, PlayerInput, TICK};
 use crate::render::FrameExtras;
 use crate::weapons::{WeaponInput, Weapons};
@@ -17,12 +18,15 @@ pub struct GameInput {
     pub weapon: WeaponInput,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Game {
     pub world: World,
     pub player: Player,
     pub weapons: Weapons,
     pub remesh: RemeshQueue,
+    pub debris: Debris,
+    /// Einsturz nach dem letzten Abtrag (Flood-Fill-Zeit, neue Trümmer).
+    pub last_collapse: Option<CollapseReport>,
 }
 
 impl Game {
@@ -32,7 +36,23 @@ impl Game {
             player,
             weapons: Weapons::default(),
             remesh: RemeshQueue::default(),
+            debris: Debris::default(),
+            last_collapse: None,
         }
+    }
+
+    /// Krater von außen (Debug-Taste, `--krater`), mit Einsturz und Remesh.
+    pub fn carve(&mut self, center: glam::Vec3, radius: f32, seed: u32) -> crate::crater::CarveResult {
+        let r = self.world.carve(center, radius, seed);
+        self.collapse(&r);
+        r
+    }
+
+    fn collapse(&mut self, r: &crate::crater::CarveResult) {
+        let c = self.debris.after_carve(&mut self.world, r);
+        self.remesh.push(r.dirty.iter().copied());
+        self.remesh.push(c.dirty.iter().copied());
+        self.last_collapse = Some(c);
     }
 
     /// Kamera aus den Augen des Spielers.
@@ -54,8 +74,9 @@ impl Game {
             .weapons
             .tick(&mut self.world, &mut self.player, &view, &input.weapon, TICK);
         for r in results {
-            self.remesh.push(r.dirty);
+            self.collapse(&r);
         }
+        self.debris.tick(&self.world, TICK);
     }
 
     /// Was zur Welt dazukommt: Projektile, Viewmodel (nur mit `show_weapon`), HUD, Blitzlichter.
@@ -67,7 +88,11 @@ impl Game {
         palette: &[[u8; 3]; 64],
     ) -> FrameExtras {
         FrameExtras {
-            dynamic: self.weapons.world_mesh(),
+            dynamic: {
+                let mut m = self.weapons.world_mesh();
+                m.append(&self.debris.mesh());
+                m
+            },
             overlay: if show_weapon {
                 self.weapons.view_mesh(view)
             } else {

@@ -10,6 +10,7 @@ pub mod camera;
 pub mod chunk;
 pub mod config;
 pub mod crater;
+pub mod debris;
 pub mod font;
 pub mod game;
 pub mod gpu;

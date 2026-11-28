@@ -39,6 +39,7 @@ Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, 
 - **Krater:** Grundform (Kugel oder abgeflachte Kugel) plus Rauschen, bei jedem Treffer zufällig rotiert. Abzug per `max(welt, -krater)`, `fest`-Voxel bleiben unberührt.
 - **Umsetzung Krater (K-07), Modul `crater`:** `world.carve(mitte, radius, seed)` schneidet ein abgeflachtes Ellipsoid (Tiefe 0,65 mal Radius) mit 3D-Rauschen (18 Prozent vom Radius) ein, gedreht aus dem Seed (Gier frei, Neigung bis 30 Grad). Das nächste massive, nicht feste Voxel am Einschlag bestimmt die Härte: Erde 1,4, Geröll 1,25, Fels 1,0, Beton 0,7, Rost 0,55, Metall 0,4. Feste Voxel werden übersprungen, so begrenzt das Grundgestein die Tiefe. Fels bis 0,35 m außerhalb der Kraterform wird zum Material Krater-Innenseite (eigene Textur). Bearbeitet wird pro Chunk parallel. Neu gemesht werden die Chunks, die samt 1,75 m Reichweite (AO und Zellrand) Änderungen mit Vorzeichenwechsel oder Abstand unter 1 m berühren. Die Remesh-Warteschlange arbeitet parallel in Paketen mit 4 ms Budget pro Frame, die Paketgröße passt sich an. Für die AO liest jeder Chunk einmal ein lokales Abstandsfeld (51³) statt über die HashMap. Messwerte auf beast: 2-m-Krater etwa 5 ms vom Treffer bis zum Mesh in einem Frame, 4-m-Krater 12 bis 23 ms über 3 bis 6 Frames, kein Frame über 4,8 ms.
 - **Abgetrennte Inseln:** Nach einem Krater Flood-Fill über die betroffene Region. Teile ohne Verbindung zum Grundgestein werden aus dem SDF genommen, gemesht und als Rapier-Körper (konvexe Hülle) zu Trümmern.
+- **Umsetzung Einsturz (K-09), Modul `debris`:** Nach jedem Abtrag startet eine Tiefensuche (6er-Nachbarschaft) von jedem massiven Voxel im Abtragsquader plus einem Voxel Rand. Eine Komponente gilt als verbunden, sobald sie ein `fest`-Voxel (Grundgestein, Detail-Brushes), ein schon verbundenes Voxel oder den Rand des Suchbereichs (Abtrag plus 6 m) erreicht oder mehr als 60 000 Voxel hat. Voxel mit Abstand genau 0 zählen als Berührung, sonst trennt eine Lage Nullvoxel einen Pfeiler vom Boden, wenn beide Flächen auf dem Raster liegen. Inseln verlassen das SDF (Abstand gespiegelt, Material Luft), Inseln unter 8 Voxeln werden nur zu Brocken. Größere bekommen ein eigenes Mesh (Inselvoxel plus Luftrand, gemesht wie Chunks) und einen dynamischen rapier3d-Körper mit konvexer Hülle, CCD an, Schwerkraft 20 m/s² wie beim Spieler. Das Terrain kollidiert als Dreiecksnetz pro Chunk, gebaut aus dem Chunk-Mesh für Chunks um wache Körper und verworfen, sobald ein Abtrag den Chunk ändert. Ruht ein Körper 2 s, schrumpft er in 1 s weg. Höchstens 64 Körper, darüber schrumpfen die ältesten zuerst. Jede Explosion ab 1 m Radius wirft Brocken in Materialfarbe aus dem Krater heraus, die vom SDF abprallen. Flood-Fill auf beast: 1 bis 1,3 ms (2 000 bis 8 000 untersuchte Voxel) für Säule und Brücke im Test und in der Testkarte.
 
 ## Levelformat
 
@@ -75,7 +76,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-08. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-09. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -93,7 +94,8 @@ Stand K-08. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `crater` | Krater ins SDF schneiden, Sichtstrahl (Sphere Tracing), Remesh-Warteschlange mit Zeitbudget |
 | `font` | Bitmap-Font 5x7 fürs HUD |
 | `weapons` | Vier Waffen mit Munition, Projektilen, Splash, Funken, Viewmodels und HUD |
-| `game` | Spielzustand pro Tick: Welt, Spieler, Waffen, Remesh |
+| `game` | Spielzustand pro Tick: Welt, Spieler, Waffen, Trümmer, Remesh |
+| `debris` | Flood-Fill nach Inseln, Trümmerkörper mit rapier3d, Brocken |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
