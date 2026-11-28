@@ -55,6 +55,33 @@ impl World {
         self.chunks.len()
     }
 
+    /// FNV-1a über alle Chunks in fester Reihenfolge, für Determinismus-Tests.
+    pub fn content_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        let mut keys: Vec<IVec3> = self.chunks.keys().copied().collect();
+        keys.sort_by_key(|k| (k.z, k.y, k.x));
+        for k in keys {
+            for c in k.to_array() {
+                eat(&c.to_le_bytes());
+            }
+            match &self.chunks[&k] {
+                Chunk::Uniform(v) => eat(&[0, v.dist as u8, v.material]),
+                Chunk::Dense { dist, material } => {
+                    eat(&[1]);
+                    eat(bytemuck::cast_slice(dist));
+                    eat(material);
+                }
+            }
+        }
+        h
+    }
+
     pub fn get(&self, v: IVec3) -> Voxel {
         let (c, [x, y, z]) = split(v);
         self.chunk(c).get(x, y, z)

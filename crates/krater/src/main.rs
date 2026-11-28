@@ -4,8 +4,9 @@ use cli::{Command, Scene};
 use glam::IVec3;
 use krater_engine::camera::FlyCamera;
 use krater_engine::config::RenderResolution;
+use krater_engine::map::Map;
 use krater_engine::mesh::ChunkMeshes;
-use krater_engine::{meshing, terrain, testscene};
+use krater_engine::{bake, meshing, terrain, testscene};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -31,10 +32,26 @@ fn load_scene(scene: &Scene) -> Result<(ChunkMeshes, FlyCamera), String> {
             );
             Ok((meshes, terrain::start_camera()))
         }
-        Scene::Map(path) => Err(format!(
-            "{}: Karten laden kommt mit dem Levelformat, bis dahin `huegel` oder `test`",
-            path.display()
-        )),
+        Scene::Map(path) => {
+            let map = Map::load(path)?;
+            let t = Instant::now();
+            let world = bake::bake(&map);
+            let bake_time = t.elapsed();
+            let (meshes, s) = meshing::mesh_world(&world);
+            println!(
+                "krater: Karte \"{}\" {} Brushes, {} Chunks ({} einheitlich), Backen {:.1} ms, Meshen {:.1} ms, \
+                 {} Dreiecke in {} Meshes",
+                map.name,
+                map.brushes.len(),
+                world.chunk_count(),
+                s.uniform_chunks,
+                bake_time.as_secs_f64() * 1000.0,
+                s.total.as_secs_f64() * 1000.0,
+                s.triangles,
+                s.meshed_chunks
+            );
+            Ok((meshes, map.start_camera()))
+        }
     }
 }
 

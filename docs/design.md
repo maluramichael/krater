@@ -47,6 +47,14 @@ Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, 
 - Dazu Entities: Spawnpunkt, Lichter (Punkt mit Farbe und Radius), Munitionskisten.
 - Laden heißt backen: Brush-Liste rein, SDF-Chunks raus. Das Backen ist deterministisch und getestet.
 
+Umsetzung (K-03), Beispiel `maps/test.ron`:
+
+- `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
+- `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
+- Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`.
+- Entities: `Spawn(pos, yaw)` (Füße, Kamera auf 1,7 m Augenhöhe), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Licht und Kisten werden geladen, aber noch nicht dargestellt.
+- Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
+
 ## Renderer
 
 - Internes Ziel 480x270 (einstellbar), Nearest-Upscale aufs Fenster.
@@ -57,17 +65,20 @@ Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, 
 
 ## Module
 
-Stand K-02. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-03. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
 | `config` | Eckwerte: Voxelgröße, Chunkgröße, interne Auflösung |
 | `camera` | Fly-Kamera (Position, Gier, Nickwinkel in Grad), View- und Projektionsmatrix, Parser für `--cam` |
 | `mesh` | Mesh-Typen: Eckpunkt mit flacher Normale, Farbe und Material-ID, Indexliste, `ChunkMeshes` (ein Mesh pro Chunk) |
-| `material` | Material-IDs (`u8`) und Grundfarben, bis es Texturen gibt |
+| `material` | Material-Byte: ID in Bit 0 bis 6, `fest` in Bit 7, Grundfarben bis es Texturen gibt |
 | `chunk` | SDF-Chunk 32³: Abstand `i8` (16 Einheiten pro Voxel, Band ±2 m, negativ = massiv), Material `u8`, einheitliche Chunks als ein Wert |
 | `world` | Chunks in einer HashMap, Zugriff über Voxelkoordinaten, Füllen aus einer SDF, Nachbarschaft 34³ fürs Meshen |
 | `meshing` | Surface Nets pro Chunk, flache Normalen pro Dreieck, Material pro Eckpunkt, nahtlos über Chunkgrenzen |
+| `brush` | Brush-Formen als SDF (Box, Zylinder, Kugel, Keil, Kegel), Lage, Drehung, Hüllbox |
+| `map` | Kartenformat (RON, serde), Laden, Prüfen, Startkamera aus dem Spawnpunkt |
+| `bake` | Brush-Liste in SDF-Chunks backen, parallel pro Chunk |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
@@ -75,11 +86,11 @@ Stand K-02. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `render` | Szenen-Pass ins Low-Res-Ziel (Farbe sRGB, Tiefe), ein GPU-Puffer pro Chunk-Mesh, Blit mit Nearest-Filter und ganzzahliger Skalierung aufs Fenster |
 | `shot` | Headless: offscreen rendern, zurücklesen, PNG schreiben |
 | `app` | winit-Fenster, Surface, Eingabe, Fly-Steuerung |
-| `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot`, `--cam`, `--out` |
+| `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
 Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps und die aktuelle Kamera im `--cam`-Format.
 
-Bis das Levelformat steht, kennen Fenster und `--shot` die Szenen `huegel` (Standard) und `test`.
+Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `huegel` (Standard) und `test`.
 
 **Nahtlose Chunks:** Jede Voxelkante gehört dem Chunk ihres Startvoxels. Die Zellen am unteren Rand (Voxel -1) liest der Mesher aus den Nachbarn und rechnet sie dort bitgleich, deshalb passen die Ränder ohne Nachbearbeitung. Kanten am Weltrand gehören ungespeicherten Luft-Chunks, `mesh_world` mesht diese mit. Getestet über einen Kanten-Manifold-Check (jede gerichtete Kante genau einmal mit Gegenkante, Euler-Charakteristik 2) an einer Kugel über acht Chunks.
 

@@ -7,7 +7,7 @@ pub const USAGE: &str = "\
 krater [<szene>] [--cam x,y,z,yaw,pitch]
 krater --shot <szene> [--cam x,y,z,yaw,pitch] --out bild.png
 
-  <szene>        `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter). Karten kommen mit dem Levelformat.
+  <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter).
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
   --shot         Ohne Fenster rendern und ein PNG in interner Auflösung schreiben.
   --out          Zieldatei für --shot.";

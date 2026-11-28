@@ -124,8 +124,9 @@ pub fn mesh_chunk(world: &World, c: IVec3) -> Mesh {
                         )
                     };
                     let color = material::base_color(mat);
-                    mesh.push_flat_triangle([quad[0], quad[1], quad[2]], normal, color, mat as u32);
-                    mesh.push_flat_triangle([quad[0], quad[2], quad[3]], normal, color, mat as u32);
+                    let mat = material::id(mat) as u32;
+                    mesh.push_flat_triangle([quad[0], quad[1], quad[2]], normal, color, mat);
+                    mesh.push_flat_triangle([quad[0], quad[2], quad[3]], normal, color, mat);
                 }
             }
         }
