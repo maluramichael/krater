@@ -86,6 +86,7 @@ Stand K-03. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `render` | Szenen-Pass ins Low-Res-Ziel (Farbe sRGB, Tiefe), ein GPU-Puffer pro Chunk-Mesh, Blit mit Nearest-Filter und ganzzahliger Skalierung aufs Fenster |
 | `shot` | Headless: offscreen rendern, zurücklesen, PNG schreiben |
 | `app` | winit-Fenster, Surface, Eingabe, Fly-Steuerung |
+| `tools/texgen` | Texturgenerator (eigenes Binary): Palette, periodisches Rauschen, Texturen, Übersicht, Nahtprüfung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
 Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps und die aktuelle Kamera im `--cam`-Format.
@@ -107,6 +108,8 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
 ## Assets
 
 - Texturen kommen aus einem eigenen Generator (`tools/texgen`, Rust-Binary): prozedural, kachelbar, 64x64, auf die Palette reduziert, fester Seed. Ausgabe nach `assets/textures/`, dazu ein Übersichtsbild.
+
+  Umsetzung (K-04): `cargo run --release -p texgen` schreibt `assets/palette.png` (8 x 8 Pixel, eine Zeile pro Rampe, dunkel links) und `assets/textures/<name>.png` für `fels`, `geroell`, `erde`, `beton`, `metallplatten`, `rost`, `grundgestein`, `krater` (Krater-Innenseite), dazu `_uebersicht.png` mit jeder Kachel 3 x 3. Die Palette hat acht Rampen zu je acht Stufen: Neutralgrau, Warmgrau, Erdbraun, Ocker, Rost, Stahl, Ruß, Oliv. Kachelbar sind die Texturen, weil sie nur periodisches Wert- und Zellrauschen (Periode eine Kachel) nutzen. Jede Textur wird auf ihre eigenen Rampen quantisiert, damit Zwischentöne nicht in fremde Farben kippen. Gleicher Seed (`--seed`, Standard 1) ergibt bitgleiche Bilder. Die erzeugten Bilder liegen im Repo, damit das Spiel ohne Generatorlauf startet.
 - Waffen- und Kistenmodelle: Low-Poly, im Code aus Grundformen gebaut.
 - Sounds: prozedural erzeugt (sfxr-Stil), Ausgabe als WAV nach `assets/sounds/`.
 - Keine Assets aus Red Faction oder anderen Spielen.

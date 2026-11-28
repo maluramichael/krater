@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/krater", "crates/krater-engine"]
+members = ["crates/krater", "crates/krater-engine", "tools/texgen"]
 
 [workspace.package]
 version = "0.1.0"

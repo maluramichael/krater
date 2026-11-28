@@ -1,0 +1,12 @@
+[package]
+name = "texgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true
