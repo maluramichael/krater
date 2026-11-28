@@ -5,7 +5,7 @@
 //! Flache Normalen: jedes Dreieck bekommt eigene Eckpunkte. Material pro Eckpunkt kommt vom massiven
 //! Voxel der Kante, die das Viereck erzeugt hat.
 
-use crate::chunk::N;
+use crate::chunk::{N, dequantize};
 use crate::config::{CHUNK_VOXELS, VOXEL_SIZE};
 use crate::material;
 use crate::mesh::{ChunkMeshes, Mesh};
@@ -47,15 +47,83 @@ const EDGES: [[usize; 2]; 12] = [
 /// Schritten abtasten. Liegt dort Fels näher als die Schrittweite, ist der Punkt verdeckt.
 /// 1 bedeutet frei, kleinere Werte dunkler (Ecken, Spalten, Tunnel).
 pub fn ambient_occlusion(s: &mut Sampler, p: Vec3) -> f32 {
-    let n = s.gradient(p).try_normalize().unwrap_or(Vec3::Y);
+    ao_from(|q| s.sample(q), p)
+}
+
+/// AO mit beliebiger Abstandsfunktion (trilinear über die Voxel). Der Gradient wird über eine
+/// Voxelbreite gebildet, die Abtastung reicht damit bis 1,5 m vom Punkt.
+fn ao_from(mut f: impl FnMut(Vec3) -> f32, p: Vec3) -> f32 {
+    let h = VOXEL_SIZE;
+    let g = Vec3::new(
+        f(p + Vec3::X * h) - f(p - Vec3::X * h),
+        f(p + Vec3::Y * h) - f(p - Vec3::Y * h),
+        f(p + Vec3::Z * h) - f(p - Vec3::Z * h),
+    );
+    let n = g.try_normalize().unwrap_or(Vec3::Y);
     let mut occ = 0.0;
     let mut weight = 1.0;
     for i in 1..=5 {
-        let h = i as f32 * 0.25;
-        occ += weight * (h - s.sample(p + n * h)).max(0.0) / h;
+        let step = i as f32 * 0.25;
+        occ += weight * (step - f(p + n * step)).max(0.0) / step;
         weight *= 0.7;
     }
     (1.0 - occ * 0.45).clamp(0.15, 1.0)
+}
+
+/// Rand des lokalen Abstandsfelds für die AO in Voxeln: 1,5 m Reichweite plus trilinearer Nachbar.
+const FIELD_MARGIN: i32 = 9;
+
+/// Abstände (Meter) eines Chunks samt `FIELD_MARGIN` Voxeln Rand als flaches Array. Trilineares
+/// Abtasten ohne HashMap-Zugriffe. Gitterposition und Gewichte werden aus der Weltposition
+/// berechnet, daher liefern zwei Chunks für denselben Punkt bitgleiche Werte.
+struct Field {
+    origin: IVec3,
+    size: i32,
+    dist: Vec<f32>,
+}
+
+impl Field {
+    fn gather(world: &World, c: IVec3) -> Self {
+        let n = CHUNK_VOXELS as i32;
+        let origin = c * n - IVec3::splat(FIELD_MARGIN);
+        let size = n + 2 * FIELD_MARGIN + 1;
+        let mut dist = Vec::with_capacity((size * size * size) as usize);
+        let mut sampler = Sampler::new(world);
+        for z in 0..size {
+            for y in 0..size {
+                for x in 0..size {
+                    dist.push(sampler.voxel(origin + IVec3::new(x, y, z)));
+                }
+            }
+        }
+        Self { origin, size, dist }
+    }
+
+    fn at(&self, v: IVec3) -> f32 {
+        let l = v - self.origin;
+        if l.min_element() < 0 || l.max_element() >= self.size {
+            return dequantize(127);
+        }
+        self.dist[(l.x + self.size * (l.y + self.size * l.z)) as usize]
+    }
+
+    fn sample(&self, p: Vec3) -> f32 {
+        let g = p / VOXEL_SIZE;
+        let base = g.floor();
+        let t = g - base;
+        let b = base.as_ivec3();
+        let mut acc = 0.0;
+        for i in 0..8 {
+            let o = IVec3::new(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+            let w = (if o.x == 1 { t.x } else { 1.0 - t.x })
+                * (if o.y == 1 { t.y } else { 1.0 - t.y })
+                * (if o.z == 1 { t.z } else { 1.0 - t.z });
+            if w > 0.0 {
+                acc += w * self.at(b + o);
+            }
+        }
+        acc
+    }
 }
 
 fn axis(a: usize) -> [usize; 3] {
@@ -82,7 +150,7 @@ pub fn mesh_chunk(world: &World, c: IVec3) -> Mesh {
     let origin = c * CHUNK_VOXELS as i32 - IVec3::ONE;
     let mut cell_vertex = vec![Vec3::NAN; CELLS * CELLS * CELLS];
     let mut cell_ao = vec![1.0f32; CELLS * CELLS * CELLS];
-    let mut sampler = Sampler::new(world);
+    let field = Field::gather(world, c);
     let cell_index = |x: usize, y: usize, z: usize| x + CELLS * (y + CELLS * z);
     for z in 0..CELLS {
         for y in 0..CELLS {
@@ -107,7 +175,7 @@ pub fn mesh_chunk(world: &World, c: IVec3) -> Mesh {
                 let base = (origin + IVec3::new(x as i32, y as i32, z as i32)).as_vec3();
                 let p = (base + sum / count) * VOXEL_SIZE;
                 cell_vertex[cell_index(x, y, z)] = p;
-                cell_ao[cell_index(x, y, z)] = ambient_occlusion(&mut sampler, p);
+                cell_ao[cell_index(x, y, z)] = ao_from(|q| field.sample(q), p);
             }
         }
     }

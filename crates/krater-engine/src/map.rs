@@ -27,6 +27,7 @@ pub enum MaterialName {
     Beton,
     Metall,
     Grundgestein,
+    Rost,
 }
 
 impl MaterialName {
@@ -38,6 +39,7 @@ impl MaterialName {
             MaterialName::Beton => material::BETON,
             MaterialName::Metall => material::METALL,
             MaterialName::Grundgestein => material::GRUNDGESTEIN,
+            MaterialName::Rost => material::ROST,
         }
     }
 }

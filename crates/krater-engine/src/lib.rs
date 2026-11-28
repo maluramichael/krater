@@ -9,6 +9,7 @@ pub mod brush;
 pub mod camera;
 pub mod chunk;
 pub mod config;
+pub mod crater;
 pub mod gpu;
 pub mod lighting;
 pub mod map;

@@ -3,12 +3,31 @@
 //! `--shot` (`shot`).
 
 use crate::camera::FlyCamera;
+use crate::crater::{CarveResult, RemeshQueue};
 use crate::lighting::Lighting;
 use crate::mesh::ChunkMeshes;
 use crate::player::{EYE_STANDING, Player, PlayerInput, TICK};
 use crate::world::World;
 use glam::Vec3;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Zeitbudget fürs Neu-Meshen pro Frame.
+pub const REMESH_BUDGET: Duration = Duration::from_millis(4);
+
+/// Messwerte eines Kraters vom Treffer bis zum fertigen Mesh.
+#[derive(Debug, Clone)]
+pub struct CraterReport {
+    pub carve: CarveResult,
+    /// Reine Meshzeit über alle Frames.
+    pub remesh: Duration,
+    /// Frames mit `REMESH_BUDGET`, bis alles gemesht war.
+    pub frames: u32,
+    /// Längste Meshzeit in einem dieser Frames.
+    pub max_frame: Duration,
+    /// Treffer bis fertiges Mesh (Abtrag plus Meshen, ohne Rendern).
+    pub total: Duration,
+}
 
 #[derive(Debug, Clone)]
 pub struct Scene {
@@ -22,6 +41,42 @@ pub struct Scene {
 impl Scene {
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(|(_, m)| m.triangle_count()).sum()
+    }
+
+    /// Sprengt einen Krater, mesht die betroffenen Chunks im Frame-Budget neu und ersetzt ihre Meshes.
+    /// `None` ohne Welt.
+    pub fn carve(&mut self, center: Vec3, radius: f32, seed: u32) -> Option<CraterReport> {
+        let world = Arc::make_mut(self.world.as_mut()?);
+        let start = Instant::now();
+        let carve = world.carve(center, radius, seed);
+        let mut queue = RemeshQueue::default();
+        queue.push(carve.dirty.iter().copied());
+        let mut frames = 0;
+        let mut remesh = Duration::ZERO;
+        let mut max_frame = Duration::ZERO;
+        let mut updated = Vec::new();
+        while !queue.is_empty() {
+            let t = Instant::now();
+            updated.extend(queue.process(world, REMESH_BUDGET));
+            let dt = t.elapsed();
+            remesh += dt;
+            max_frame = max_frame.max(dt);
+            frames += 1;
+        }
+        let total = start.elapsed();
+        for (key, mesh) in updated {
+            self.meshes.retain(|(k, _)| *k != key);
+            if !mesh.is_empty() {
+                self.meshes.push((key, mesh));
+            }
+        }
+        Some(CraterReport {
+            carve,
+            remesh,
+            frames,
+            max_frame,
+            total,
+        })
     }
 
     /// Spieler an der Startkamera: Füße eine Augenhöhe darunter.

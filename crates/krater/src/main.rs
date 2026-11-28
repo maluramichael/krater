@@ -100,10 +100,31 @@ fn run(cmd: Command) -> Result<(), String> {
             out,
             bench,
             sim,
+            craters,
         } => {
             let mut data = load_scene(&scene)?;
             if let Some(c) = camera {
                 data.camera = c;
+            }
+            for (i, (center, radius)) in craters.iter().enumerate() {
+                let r = data
+                    .carve(glam::Vec3::from(*center), *radius, i as u32 + 1)
+                    .ok_or("--krater braucht eine Szene mit Welt (Karte oder huegel)")?;
+                println!(
+                    "krater: Krater {} bei {:?}, Grundradius {} m, Material {} -> Radius {:.2} m, {} Voxel weg, Abtrag {:.1} ms, Remesh {} Chunks {:.1} ms in {} Frames (Budget 4 ms, längster {:.1} ms), Treffer bis Mesh {:.1} ms",
+                    i + 1,
+                    center,
+                    radius,
+                    r.carve.material,
+                    r.carve.radius,
+                    r.carve.removed,
+                    r.carve.time.as_secs_f64() * 1000.0,
+                    r.carve.dirty.len(),
+                    r.remesh.as_secs_f64() * 1000.0,
+                    r.frames,
+                    r.max_frame.as_secs_f64() * 1000.0,
+                    r.total.as_secs_f64() * 1000.0
+                );
             }
             let mut camera = data.camera;
             if let Some((idle, walk)) = sim {

@@ -2,16 +2,17 @@
 //!
 //! Steuerung: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken,
 //! Shift sprinten. F1 schaltet auf die Fly-Kamera (Debug, Leertaste hoch, C runter, Shift schneller)
-//! und zurück, F2 schaltet das Dithering. Escape gibt die Maus frei, ein zweites Escape beendet.
+//! und zurück, F2 schaltet das Dithering. E sprengt einen 2-m-Krater an der Blickposition, Q einen 4-m-Krater. Escape gibt die Maus frei, ein zweites Escape beendet.
 //! Der Spieler läuft im festen 60-Hz-Takt, die Kamera wird zwischen den Ticks interpoliert.
 
 use crate::assets::RenderAssets;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
+use crate::crater::RemeshQueue;
 use crate::gpu::{Gpu, new_instance};
 use crate::player::{EYE_STANDING, FixedStep, Player, PlayerInput, TICK};
 use crate::render::{Blitter, SceneRenderer, blit_viewport};
-use crate::scene::Scene;
+use crate::scene::{REMESH_BUDGET, Scene};
 use crate::world::World;
 use glam::Vec3;
 use std::collections::HashSet;
@@ -81,7 +82,9 @@ struct State {
     keys: HashSet<KeyCode>,
     grabbed: bool,
     /// Welt für den Spieler; ohne Welt gibt es nur die Fly-Kamera.
-    world: Option<Arc<World>>,
+    world: Option<World>,
+    remesh: RemeshQueue,
+    craters: u32,
     player: Player,
     /// Augenpunkt vor dem letzten Tick, für die Interpolation.
     prev_eye: Vec3,
@@ -147,7 +150,10 @@ impl State {
             blitter,
             keys: HashSet::new(),
             grabbed: false,
-            world: scene_data.world.clone(),
+            // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
+            world: scene_data.world.as_ref().map(|w| (**w).clone()),
+            remesh: RemeshQueue::default(),
+            craters: 0,
             prev_eye: player.eye(),
             player,
             step: FixedStep::default(),
@@ -192,6 +198,32 @@ impl State {
             self.player = Player::new(camera.position - Vec3::Y * EYE_STANDING);
             self.prev_eye = self.player.eye();
             self.step = FixedStep::default();
+        }
+    }
+
+    /// Krater an der Blickposition: Sichtstrahl bis 200 m, getroffene Stelle sprengen.
+    fn blast(&mut self, camera: &FlyCamera, radius: f32) {
+        let Some(world) = self.world.as_mut() else {
+            return;
+        };
+        let Some(hit) = world.raycast(camera.position, camera.forward(), 200.0) else {
+            return;
+        };
+        self.craters += 1;
+        let r = world.carve(hit, radius, self.craters);
+        self.remesh.push(r.dirty);
+    }
+
+    /// Neu-Meshen im Zeitbudget und hochladen.
+    fn remesh_step(&mut self) {
+        let Some(world) = self.world.as_ref() else {
+            return;
+        };
+        if self.remesh.is_empty() {
+            return;
+        }
+        for (key, mesh) in self.remesh.process(world, REMESH_BUDGET) {
+            self.scene.upload(&self.gpu.device, key, &mesh);
         }
     }
 
@@ -250,6 +282,10 @@ impl State {
                 camera.pitch,
                 if self.scene.dither() { "  dither" } else { "" }
             ));
+            if !self.remesh.is_empty() {
+                self.window
+                    .set_title(&format!("{}  remesh {}", self.window.title(), self.remesh.len()));
+            }
             self.fps_frames = 0;
             self.fps_window = now;
         }
@@ -269,6 +305,7 @@ impl State {
             _ => return,
         };
         let view = frame.texture.create_view(&Default::default());
+        self.remesh_step();
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.scene.draw(&self.gpu.queue, &mut encoder, camera);
         let viewport = blit_viewport(self.scene.resolution(), self.config.width, self.config.height);
@@ -315,6 +352,12 @@ impl ApplicationHandler for App {
                 };
                 match event.state {
                     ElementState::Pressed => {
+                        if code == KeyCode::KeyE && !event.repeat {
+                            state.blast(&self.camera, 2.0);
+                        }
+                        if code == KeyCode::KeyQ && !event.repeat {
+                            state.blast(&self.camera, 4.0);
+                        }
                         if code == KeyCode::F1 && !event.repeat {
                             state.toggle_fly(&self.camera);
                         }

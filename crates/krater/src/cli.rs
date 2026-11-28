@@ -5,13 +5,14 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "\
 krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync]
-krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--out bild.png] [--bench N]
+krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--krater x,y,z,r]... [--out bild.png] [--bench N]
 
   <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt, Standard) oder `test` (Würfelgitter).
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
   --dither       Ordered Dithering vor der Palette (im Fenster mit F2 umschaltbar).
   --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
   --shot         Ohne Fenster rendern.
+  --krater ...   Vor dem Bild einen Krater sprengen (Mitte in Metern, Grundradius), mehrfach möglich.
   --sim S        Vor dem Bild den Spieler S Sekunden ohne Eingabe simulieren (fallen, landen), Bild aus seinen Augen.
   --walk S       Danach S Sekunden geradeaus in Blickrichtung gehen.
   --out          PNG in interner Auflösung schreiben (mit --shot).
@@ -43,6 +44,8 @@ pub enum Command {
         bench: Option<u32>,
         /// Spieler vorher simulieren: (Sekunden ohne Eingabe, Sekunden vorwärts).
         sim: Option<(f32, f32)>,
+        /// Krater vor dem Bild: Mittelpunkt und Grundradius.
+        craters: Vec<([f32; 3], f32)>,
     },
     Help,
 }
@@ -55,6 +58,22 @@ fn scene_from(arg: &str) -> Scene {
     }
 }
 
+/// `x,y,z,r` in Metern, Radius zwischen 0,25 und 16 m.
+fn parse_crater(spec: &str) -> Result<([f32; 3], f32), String> {
+    let v: Vec<f32> = spec
+        .split(',')
+        .map(|p| p.trim().parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| format!("--krater erwartet x,y,z,r als Zahlen: {spec}"))?;
+    if v.len() != 4 || v.iter().any(|x| !x.is_finite()) {
+        return Err(format!("--krater erwartet 4 Werte x,y,z,r: {spec}"));
+    }
+    if !(0.25..=16.0).contains(&v[3]) {
+        return Err(format!("--krater: Radius {} liegt nicht zwischen 0,25 und 16 m", v[3]));
+    }
+    Ok(([v[0], v[1], v[2]], v[3]))
+}
+
 /// Parst die Argumente ohne Programmnamen.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut args = args.into_iter();
@@ -65,6 +84,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut bench: Option<u32> = None;
     let mut dither = false;
     let mut vsync = true;
+    let mut craters: Vec<([f32; 3], f32)> = Vec::new();
     let mut sim_idle: Option<f32> = None;
     let mut sim_walk: Option<f32> = None;
     let seconds = |flag: &str, v: String| -> Result<f32, String> {
@@ -90,6 +110,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 }
                 bench = Some(n);
             }
+            "--krater" => craters.push(parse_crater(&value("--krater")?)?),
             "--sim" => sim_idle = Some(seconds("--sim", value("--sim")?)?),
             "--walk" => sim_walk = Some(seconds("--walk", value("--walk")?)?),
             "--dither" => dither = true,
@@ -122,11 +143,12 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 out,
                 bench,
                 sim,
+                craters,
             })
         }
         None => {
-            if out.is_some() || bench.is_some() || sim_idle.is_some() || sim_walk.is_some() {
-                return Err("--out, --bench, --sim und --walk gibt es nur zusammen mit --shot".into());
+            if out.is_some() || bench.is_some() || sim_idle.is_some() || sim_walk.is_some() || !craters.is_empty() {
+                return Err("--out, --bench, --sim, --walk und --krater gibt es nur zusammen mit --shot".into());
             }
             Ok(Command::Play {
                 scene: scene.unwrap_or(Scene::Huegel),
@@ -190,6 +212,7 @@ mod tests {
                 out: Some(PathBuf::from("a/b.png")),
                 bench: None,
                 sim: None,
+                craters: vec![],
             }
         );
     }
@@ -227,6 +250,26 @@ mod tests {
         ));
         assert!(p(&["--sim", "3"]).is_err());
         assert!(p(&["--shot", "test", "--sim", "-1", "--out", "x.png"]).is_err());
+    }
+
+    #[test]
+    fn craters_are_collected() {
+        let cmd = p(&[
+            "--shot",
+            "maps/test.ron",
+            "--krater",
+            "16,2,14,2",
+            "--krater",
+            "1,2,3,4",
+            "--out",
+            "x.png",
+        ])
+        .unwrap();
+        let Command::Shot { craters, .. } = cmd else { panic!() };
+        assert_eq!(craters, vec![([16.0, 2.0, 14.0], 2.0), ([1.0, 2.0, 3.0], 4.0)]);
+        assert!(p(&["--shot", "test", "--krater", "1,2,3", "--out", "x.png"]).is_err());
+        assert!(p(&["--shot", "test", "--krater", "1,2,3,99", "--out", "x.png"]).is_err());
+        assert!(p(&["--krater", "1,2,3,2"]).is_err());
     }
 
     #[test]

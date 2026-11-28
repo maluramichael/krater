@@ -24,9 +24,9 @@ pub fn voxel_position(v: IVec3) -> Vec3 {
     v.as_vec3() * VOXEL_SIZE
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct World {
-    chunks: HashMap<IVec3, Chunk>,
+    pub(crate) chunks: HashMap<IVec3, Chunk>,
 }
 
 impl World {
@@ -132,6 +132,11 @@ impl<'a> Sampler<'a> {
             key: IVec3::ZERO,
             chunk: world.chunk(IVec3::ZERO),
         }
+    }
+
+    /// Abstand (Meter) eines einzelnen Voxels.
+    pub fn voxel(&mut self, v: IVec3) -> f32 {
+        self.voxel_dist(v)
     }
 
     fn voxel_dist(&mut self, v: IVec3) -> f32 {

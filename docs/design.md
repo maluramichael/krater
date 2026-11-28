@@ -37,6 +37,7 @@ Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, 
 - **Meshing:** Surface Nets pro Chunk, flache Normalen pro Dreieck für den kantigen Look. Remesh nur betroffener Chunks, parallel mit rayon, mit Zeitbudget pro Frame.
 - **Materialien:** Fels, Geröll, Erde, Beton, Metall, Grundgestein. Jedes Material hat Härte (Kratergröße wird skaliert) und ein Flag `fest` (unzerstörbar, entspricht den Detail-Brushes von RF). Grundgestein am Kartenboden ist `fest` und begrenzt die Grabtiefe.
 - **Krater:** Grundform (Kugel oder abgeflachte Kugel) plus Rauschen, bei jedem Treffer zufällig rotiert. Abzug per `max(welt, -krater)`, `fest`-Voxel bleiben unberührt.
+- **Umsetzung Krater (K-07), Modul `crater`:** `world.carve(mitte, radius, seed)` schneidet ein abgeflachtes Ellipsoid (Tiefe 0,65 mal Radius) mit 3D-Rauschen (18 Prozent vom Radius) ein, gedreht aus dem Seed (Gier frei, Neigung bis 30 Grad). Das nächste massive, nicht feste Voxel am Einschlag bestimmt die Härte: Erde 1,4, Geröll 1,25, Fels 1,0, Beton 0,7, Rost 0,55, Metall 0,4. Feste Voxel werden übersprungen, so begrenzt das Grundgestein die Tiefe. Fels bis 0,35 m außerhalb der Kraterform wird zum Material Krater-Innenseite (eigene Textur). Bearbeitet wird pro Chunk parallel. Neu gemesht werden die Chunks, die samt 1,75 m Reichweite (AO und Zellrand) Änderungen mit Vorzeichenwechsel oder Abstand unter 1 m berühren. Die Remesh-Warteschlange arbeitet parallel in Paketen mit 4 ms Budget pro Frame, die Paketgröße passt sich an. Für die AO liest jeder Chunk einmal ein lokales Abstandsfeld (51³) statt über die HashMap. Messwerte auf beast: 2-m-Krater etwa 5 ms vom Treffer bis zum Mesh in einem Frame, 4-m-Krater 12 bis 23 ms über 3 bis 6 Frames, kein Frame über 4,8 ms.
 - **Abgetrennte Inseln:** Nach einem Krater Flood-Fill über die betroffene Region. Teile ohne Verbindung zum Grundgestein werden aus dem SDF genommen, gemesht und als Rapier-Körper (konvexe Hülle) zu Trümmern.
 
 ## Levelformat
@@ -51,7 +52,7 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 
 - `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
 - `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
-- Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`.
+- Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`, `Rost`. Die Krater-Innenseite entsteht nur durch Sprengen.
 - Entities: `Spawn(pos, yaw)` (Füße, Kamera auf 1,7 m Augenhöhe), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Licht und Kisten werden geladen, aber noch nicht dargestellt.
 - Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
 
@@ -74,7 +75,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-06. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-07. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -89,6 +90,7 @@ Stand K-06. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `map` | Kartenformat (RON, serde), Laden, Prüfen, Startkamera aus dem Spawnpunkt |
 | `bake` | Brush-Liste in SDF-Chunks backen, parallel pro Chunk |
 | `player` | Spieler-Kapsel: Laufen, Sprinten, Springen, Ducken, Stufen, Rutschen, Kollision gegen das SDF, fester 60-Hz-Takt |
+| `crater` | Krater ins SDF schneiden, Sichtstrahl (Sphere Tracing), Remesh-Warteschlange mit Zeitbudget |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
@@ -102,7 +104,7 @@ Stand K-06. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `tools/texgen` | Texturgenerator (eigenes Binary): Palette, periodisches Rauschen, Texturen, Übersicht, Nahtprüfung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
-Steuerung im Fenster: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
+Steuerung im Fenster: Linksklick fängt die Maus, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, E Krater mit 2 m und Q mit 4 m an der Blickposition, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
 
 Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `huegel` (Standard) und `test`.
 

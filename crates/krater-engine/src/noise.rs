@@ -33,6 +33,36 @@ pub fn value2(x: f32, y: f32, seed: u32) -> f32 {
     top + (bottom - top) * ty
 }
 
+fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    let h = hash(
+        x,
+        y.wrapping_add(z.wrapping_mul(0x01b8_73a5)),
+        seed ^ (z as u32).wrapping_mul(0x9e37_79b9),
+    );
+    (h & 0xffff) as f32 / 32767.5 - 1.0
+}
+
+/// 3D-Wertrauschen in [-1, 1], stetig, Gitterabstand 1. Für Kraterformen.
+pub fn value3(p: glam::Vec3, seed: u32) -> f32 {
+    let b = p.floor();
+    let t = (p - b).to_array().map(smooth);
+    let i = b.as_ivec3();
+    let mut acc = 0.0;
+    for k in 0..8 {
+        let (dx, dy, dz) = (k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        let w = (if dx == 1 { t[0] } else { 1.0 - t[0] })
+            * (if dy == 1 { t[1] } else { 1.0 - t[1] })
+            * (if dz == 1 { t[2] } else { 1.0 - t[2] });
+        acc += w * hash3(i.x + dx, i.y + dy, i.z + dz, seed);
+    }
+    acc
+}
+
+/// Zwei Oktaven 3D-Wertrauschen, normiert auf [-1, 1].
+pub fn fbm3(p: glam::Vec3, seed: u32) -> f32 {
+    (value3(p, seed) + 0.5 * value3(p * 2.0, seed.wrapping_add(1))) / 1.5
+}
+
 /// Summe von `octaves` Oktaven (Frequenz mal 2, Amplitude mal 0,5), normiert auf [-1, 1].
 pub fn fbm2(x: f32, y: f32, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
@@ -66,6 +96,16 @@ mod tests {
             let left = value2(x - 1e-4, 0.3, 1);
             let right = value2(x + 1e-4, 0.3, 1);
             assert!((left - right).abs() < 1e-2);
+        }
+    }
+
+    #[test]
+    fn value3_is_continuous_and_in_range() {
+        for i in 0..300 {
+            let p = glam::Vec3::new(i as f32 * 0.13 - 7.0, i as f32 * 0.07, -(i as f32) * 0.11);
+            let v = fbm3(p, 4);
+            assert!((-1.0..=1.0).contains(&v));
+            assert!((value3(p, 4) - value3(p + glam::Vec3::splat(1e-4), 4)).abs() < 1e-2);
         }
     }
 

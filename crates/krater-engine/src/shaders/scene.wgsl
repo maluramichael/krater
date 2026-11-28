@@ -71,9 +71,9 @@ fn vs_main(v: VsIn) -> VsOut {
     return o;
 }
 
-// Muss zu material::texture_layer passen: Material 1 bis 6 nutzt Layer Material - 1, 0 hat keine Textur.
+// Muss zu material::texture_layer passen: Material 1 bis 8 nutzt Layer Material - 1, 0 hat keine Textur.
 fn layer_of(material: u32) -> i32 {
-    if (material >= 1u && material <= 6u) {
+    if (material >= 1u && material <= 8u) {
         return i32(material) - 1;
     }
     return -1;
