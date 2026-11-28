@@ -3,14 +3,17 @@
 //! Steuerung: Linksklick fängt die Maus, danach feuert die linke Maustaste, die rechte zündet alle
 //! Haftladungen. 1 bis 4 oder Mausrad wählen die Waffe. WASD laufen, Leertaste springen, C oder Strg
 //! ducken, Shift sprinten. F1 schaltet auf die Fly-Kamera (Debug, Leertaste hoch, C runter, Shift
-//! schneller) und zurück, F2 schaltet das Dithering. E sprengt einen 2-m-Krater an der Blickposition,
-//! Q einen 4-m-Krater. Escape gibt die Maus frei, ein zweites Escape beendet.
+//! schneller) und zurück, F2 schaltet das Dithering, F3 die FPS-Anzeige, F11 Vollbild. E sprengt einen
+//! 2-m-Krater an der Blickposition, Q einen 4-m-Krater. Escape beendet.
+//! Mit `Options::demo` steuert das Skript aus `demo` Kamera und Waffen 30 s lang, misst Bildzeiten und
+//! speichert Screenshots, danach schließt das Fenster.
 //! Spiel und Waffen laufen im festen 60-Hz-Takt, die Kamera wird zwischen den Ticks interpoliert.
 
 use crate::assets::RenderAssets;
 use crate::audio::Audio;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
+use crate::demo::{self, Phase};
 use crate::game::{Game, GameInput};
 use crate::gpu::{Gpu, new_instance};
 use crate::player::{EYE_STANDING, FixedStep, Player, PlayerInput};
@@ -19,6 +22,7 @@ use crate::scene::{REMESH_BUDGET, Scene};
 use crate::weapons::{WeaponInput, WeaponKind};
 use glam::Vec3;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -26,18 +30,30 @@ use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 const FLY_SPEED: f32 = 8.0;
 const FAST_FACTOR: f32 = 4.0;
 const MOUSE_DEG_PER_PIXEL: f32 = 0.12;
 
 /// Schalter für den Fensterbetrieb.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub dither: bool,
     /// `false` zeigt Bilder ohne Warten auf den Bildschirm an (zum Messen der fps).
     pub vsync: bool,
+    /// Demo-Lauf, Screenshots in diesen Ordner.
+    pub demo: Option<PathBuf>,
+}
+
+/// Laufender Demo-Lauf im Fenster.
+struct DemoRun {
+    dir: PathBuf,
+    start_yaw: f32,
+    next_shot: usize,
+    stats: demo::Stats,
+    /// Nach einem Screenshot (Readback wartet auf die GPU) das nächste Bild nicht mitzählen.
+    skip_frame: bool,
 }
 
 /// Öffnet das Fenster und läuft, bis es geschlossen wird. Die Kamera startet bei `scene.camera`.
@@ -101,6 +117,12 @@ struct State {
     last_frame: Instant,
     fps_window: Instant,
     fps_frames: u32,
+    /// Zuletzt gemessene fps, für F3.
+    fps: f32,
+    show_fps: bool,
+    demo: Option<DemoRun>,
+    /// Demo fertig: Fenster schließen.
+    done: bool,
 }
 
 impl State {
@@ -109,7 +131,7 @@ impl State {
         scene_data: &Scene,
         assets: &RenderAssets,
         res: RenderResolution,
-        options: Options,
+        options: &Options,
     ) -> Result<Self, String> {
         let attrs = Window::default_attributes()
             .with_title("krater")
@@ -149,7 +171,22 @@ impl State {
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
         let player = scene_data.spawn_player();
         // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
-        let game = scene_data.world.as_ref().map(|w| Game::new((**w).clone(), player));
+        let mut game = scene_data.world.as_ref().map(|w| Game::new((**w).clone(), player));
+        let demo = match (&options.demo, game.as_mut()) {
+            (Some(dir), Some(g)) => {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                demo::prepare(g);
+                Some(DemoRun {
+                    dir: dir.clone(),
+                    start_yaw: scene_data.camera.yaw,
+                    next_shot: 0,
+                    stats: demo::Stats::default(),
+                    skip_frame: true,
+                })
+            }
+            (Some(_), None) => return Err("--demo braucht eine Karte mit Welt".into()),
+            _ => None,
+        };
         let audio = match Audio::new(&crate::assets::assets_dir().join("sounds")) {
             Ok(a) => Some(a),
             Err(e) => {
@@ -179,6 +216,10 @@ impl State {
             last_frame: now,
             fps_window: now,
             fps_frames: 0,
+            fps: 0.0,
+            show_fps: false,
+            demo,
+            done: false,
         })
     }
 
@@ -231,6 +272,37 @@ impl State {
         game.carve(hit, radius, 1_000_000 + self.craters);
     }
 
+    /// Im Demo-Lauf zu den Zeitpunkten aus `demo::SHOTS` das Low-Res-Bild speichern.
+    fn demo_shot(&mut self) {
+        let (Some(d), Some(g)) = (self.demo.as_mut(), self.game.as_ref()) else {
+            return;
+        };
+        let Some(&at) = demo::SHOTS.get(d.next_shot) else {
+            return;
+        };
+        if g.time() < at {
+            return;
+        }
+        d.next_shot += 1;
+        d.skip_frame = true;
+        let res = self.scene.resolution();
+        let path = d
+            .dir
+            .join(format!("demo-{}-{}.png", d.next_shot, Phase::at(g.time()).name()));
+        let saved = crate::shot::read_texture(&self.gpu.device, &self.gpu.queue, self.scene.color_texture(), res)
+            .map_err(|e| e.to_string())
+            .and_then(|px| {
+                image::RgbaImage::from_raw(res.width, res.height, px)
+                    .ok_or_else(|| "Bildgröße passt nicht".to_string())?
+                    .save(&path)
+                    .map_err(|e| e.to_string())
+            });
+        match saved {
+            Ok(()) => println!("krater: {} geschrieben", path.display()),
+            Err(e) => eprintln!("krater: Screenshot {}: {e}", path.display()),
+        }
+    }
+
     /// Neu-Meshen im Zeitbudget und hochladen.
     fn remesh_step(&mut self) {
         let Some(game) = self.game.as_mut() else {
@@ -267,9 +339,32 @@ impl State {
                 ..self.pending
             },
         };
+        if let (Some(d), Some(game)) = (self.demo.as_mut(), self.game.as_ref()) {
+            let phase = Phase::at(game.time());
+            if !std::mem::take(&mut d.skip_frame) {
+                d.stats.frame(phase, dt * 1000.0);
+            }
+            input = demo::step(game.time(), d.start_yaw);
+            camera.yaw = input.player.yaw;
+            camera.pitch = input.pitch;
+            if game.time() >= demo::DEMO_SECONDS && !self.done {
+                println!(
+                    "krater: Demo {} s auf {}",
+                    demo::DEMO_SECONDS,
+                    self.gpu.adapter.get_info().name
+                );
+                for line in d.stats.report() {
+                    println!("krater:   {line}");
+                }
+                self.done = true;
+            }
+        }
         match (self.game.as_mut(), self.fly) {
             (Some(game), false) => {
                 for _ in 0..self.step.advance(dt) {
+                    if let Some(d) = &self.demo {
+                        input = demo::step(game.time(), d.start_yaw);
+                    }
                     self.prev_eye = game.player.eye();
                     game.tick(&input, None);
                     // Einmalige Eingaben (Zünden, Wahl, Mausrad) nur im ersten Tick.
@@ -319,6 +414,7 @@ impl State {
         let elapsed = now - self.fps_window;
         if elapsed >= Duration::from_secs(1) {
             let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
+            self.fps = fps;
             let p = camera.position;
             self.window.set_title(&format!(
                 "krater  {fps:.0} fps  {:.2} ms  {}  cam {:.1},{:.1},{:.1},{:.0},{:.0}{}",
@@ -354,11 +450,22 @@ impl State {
             _ => return,
         };
         let view = frame.texture.create_view(&Default::default());
+        let remesh = Instant::now();
         self.remesh_step();
+        if let (Some(d), Some(g)) = (self.demo.as_mut(), self.game.as_ref()) {
+            d.stats
+                .remesh(Phase::at(g.time()), remesh.elapsed().as_secs_f32() * 1000.0);
+        }
         let camera = &self.game.as_ref().map_or(*camera, |g| g.shaken(camera));
         if let Some(game) = &self.game {
             let size = (self.scene.resolution().width, self.scene.resolution().height);
-            let extras = game.extras(camera, true, size, &self.palette);
+            let mut extras = game.extras(camera, true, size, &self.palette);
+            if self.show_fps
+                && let Some(hud) = extras.hud.as_mut()
+            {
+                let text = format!("{:.0} FPS", self.fps);
+                crate::font::draw_text(hud, 4, 4, &text, self.palette[3 * 8 + 7], self.palette[6 * 8]);
+            }
             self.scene.set_extras(&self.gpu.device, &self.gpu.queue, &extras);
         }
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
@@ -366,6 +473,7 @@ impl State {
         let viewport = blit_viewport(self.scene.resolution(), self.config.width, self.config.height);
         self.blitter.draw(&mut encoder, &view, viewport);
         self.gpu.queue.submit([encoder.finish()]);
+        self.demo_shot();
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
     }
@@ -376,7 +484,7 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match State::new(event_loop, &self.scene, &self.assets, self.res, self.options) {
+        match State::new(event_loop, &self.scene, &self.assets, self.res, &self.options) {
             Ok(s) => self.state = Some(s),
             Err(e) => {
                 self.error = Some(e);
@@ -446,12 +554,17 @@ impl ApplicationHandler for App {
                             let on = !state.scene.dither();
                             state.scene.set_dither(on);
                         }
+                        if code == KeyCode::F3 && !event.repeat {
+                            state.show_fps = !state.show_fps;
+                        }
+                        if code == KeyCode::F11 && !event.repeat {
+                            let full = state.window.fullscreen().is_some();
+                            state
+                                .window
+                                .set_fullscreen((!full).then_some(Fullscreen::Borderless(None)));
+                        }
                         if code == KeyCode::Escape && !event.repeat {
-                            if state.grabbed {
-                                state.set_grab(false);
-                            } else {
-                                event_loop.exit();
-                            }
+                            event_loop.exit();
                         }
                         state.keys.insert(code);
                     }
@@ -463,6 +576,9 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => {
                 state.update(&mut self.camera);
                 state.render(&self.camera);
+                if state.done {
+                    event_loop.exit();
+                }
             }
             _ => {}
         }

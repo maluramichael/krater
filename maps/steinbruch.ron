@@ -19,10 +19,12 @@ Map(
         Brush(op: Solid, form: Kugel(radius: 5.0), pos: (88.0, 18.0, 12.0), material: Erde),
         Brush(op: Solid, form: Kegel(radius: 3.0, height: 3.0), pos: (80.0, 21.5, 18.0), material: Geroell),
 
-        // Terrasse 1 auf 16 m, Terrasse 2 auf 12 m, Sohle auf 8 m.
-        Brush(op: Air, form: Box(size: (72.0, 4.0, 64.0)), pos: (48.0, 18.0, 54.0)),
-        Brush(op: Air, form: Box(size: (58.0, 4.0, 50.0)), pos: (48.0, 14.0, 57.0)),
-        Brush(op: Air, form: Box(size: (44.0, 4.0, 36.0)), pos: (48.0, 10.0, 60.0)),
+        // Terrasse 1 auf 16 m, Terrasse 2 auf 12 m, Sohle auf 8 m. Jede Luft-Box ragt 1 m in die darüber:
+        // Stoßen zwei Luft-Brushes nur mit den Flächen aneinander, bleibt dort eine unsichtbare Fläche
+        // mit Abstand 0 stehen, auf der man laufen kann.
+        Brush(op: Air, form: Box(size: (72.0, 5.0, 64.0)), pos: (48.0, 18.5, 54.0)),
+        Brush(op: Air, form: Box(size: (58.0, 5.0, 50.0)), pos: (48.0, 14.5, 57.0)),
+        Brush(op: Air, form: Box(size: (44.0, 5.0, 36.0)), pos: (48.0, 10.5, 60.0)),
         // Ausbrüche in den Wänden, damit die Kanten nicht wie Kisten aussehen.
         Brush(op: Air, form: Kugel(radius: 4.0), pos: (12.0, 18.5, 44.0)),
         Brush(op: Air, form: Kugel(radius: 3.5), pos: (84.0, 18.5, 66.0)),
@@ -60,11 +62,11 @@ Map(
         Brush(op: Solid, form: Zylinder(radius: 0.35, height: 8.0), pos: (56.0, 12.0, 55.0), material: Rost, fest: true),
 
         // Stollen West: von der Sohle 14 m nach Westen, dann 12 m nach Norden. Sturz aus Metall.
-        Brush(op: Air, form: Box(size: (14.0, 3.5, 3.0)), pos: (19.0, 9.75, 56.0)),
+        Brush(op: Air, form: Box(size: (15.0, 3.5, 3.0)), pos: (19.5, 9.75, 56.0)),
         Brush(op: Air, form: Box(size: (3.0, 3.5, 12.0)), pos: (13.5, 9.75, 50.0)),
         Brush(op: Solid, form: Box(size: (0.6, 0.4, 4.0)), pos: (26.0, 11.7, 56.0), material: Metall, fest: true),
         // Stollen Ost: von Terrasse 1 zehn Meter in den Fels.
-        Brush(op: Air, form: Box(size: (10.0, 3.5, 3.0)), pos: (89.0, 17.75, 50.0)),
+        Brush(op: Air, form: Box(size: (11.0, 3.5, 3.0)), pos: (88.5, 17.75, 50.0)),
 
         // Munitionskisten (Rost, zerstörbar), dazu die Entities für spätere Pickups.
         Brush(op: Solid, form: Box(size: (1.0, 0.7, 0.7)), pos: (41.0, 8.35, 71.0), material: Rost),

@@ -96,13 +96,14 @@ fn run(cmd: Command) -> Result<(), String> {
             camera,
             dither,
             vsync,
+            demo,
         } => {
             let mut data = load_scene(&scene)?;
             if let Some(c) = camera {
                 data.camera = c;
             }
             let assets = RenderAssets::load(&assets_dir())?;
-            app::run(data, assets, res, app::Options { dither, vsync }).map_err(|e| e.to_string())
+            app::run(data, assets, res, app::Options { dither, vsync, demo }).map_err(|e| e.to_string())
         }
         Command::Shot {
             scene,

@@ -54,7 +54,8 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 - `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
 - `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
 - Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`, `Rost`. Die Krater-Innenseite entsteht nur durch Sprengen.
-- Entities: `Spawn(pos, yaw)` (Füße, Kamera auf 1,7 m Augenhöhe), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Licht und Kisten werden geladen, aber noch nicht dargestellt.
+- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Kisten werden geladen, aber noch nicht dargestellt.
+- Luft-Brushes, die aneinandergrenzen, müssen sich überlappen. Stoßen zwei Luft-Formen nur mit den Flächen aneinander (Himmel über einem Abbau, Stollen an einer Wand), ergibt `max(-a, -b)` dort Abstand 0, obwohl beide Seiten Luft sind: Es gibt kein Mesh, aber der Spieler steht auf einer unsichtbaren Fläche. Im Steinbruch ragt deshalb jede Terrasse 1 m in die darüber, ein Test prüft die Stellen.
 - Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
 
 ## Renderer
@@ -76,7 +77,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-10. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-12. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -98,6 +99,7 @@ Stand K-10. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `debris` | Flood-Fill nach Inseln, Trümmerkörper mit rapier3d, Brocken |
 | `particles` | Billboard-Partikel: Explosion, Rauch, Staub, Funken |
 | `audio` | Sound-Ereignisse und räumliche Wiedergabe mit kira |
+| `demo` | Skript für den 30-s-Demo-Lauf und seine Messung |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
@@ -165,6 +167,23 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
 
   Umsetzung (K-10): `cargo run --release -p sfxgen` schreibt WAV (44,1 kHz, 16 Bit, mono) für `schuss`, `rakete`, `explosion_gross`, `explosion_klein`, `bohrer`, `schritt`, `klick`. Bausteine: weißes Rauschen, Tiefpässe erster Ordnung (Bandpass als Differenz), Hüllkurven mit exponentiellem Abfall, Sinus-Sweeps für den tiefen Wumms. Jeder Sound wird auf 0,9 Spitze normalisiert und am Ende ausgeblendet. Der Bohrer ist eine nahtlose Schleife: Frequenzen passen ganzzahlig in eine Sekunde, das Rauschen wiederholt sich mit der Länge, die Filter laufen eine Periode ein. Gleicher Seed ergibt bitgleiche Dateien, die WAVs liegen im Repo.
 - Keine Assets aus Red Faction oder anderen Spielen.
+
+## Release und Demo-Lauf
+
+Umsetzung (K-12): Das Release-Profil baut mit `lto = true` und `codegen-units = 1` (etwa 2,5 min auf beast). `krater` ohne Argument startet den Steinbruch. Esc beendet, F3 blendet die fps oben links ins HUD ein, F11 schaltet randloses Vollbild.
+
+`krater --demo [--no-vsync] [--out ordner]` lässt das Skript aus `demo` 30 s laufen: 6 s Rundgang vom Spawn über die Terrassen hinunter, 16 s Raketenwerfer mit genau 20 Raketen und schwenkender Kamera, 4 s Haftladungen werfen und zünden, 4 s Bohrer im Gehen. Das Skript hängt nur an der Spielzeit, ein Test spielt es ohne Fenster auf dem Steinbruch durch. Im Fenster misst der Lauf Bildzeiten und Remesh-Zeit pro Phase, speichert sechs Screenshots (das Bild nach dem Readback zählt nicht mit) und schließt danach.
+
+Messung auf beast (RTX 3090, ohne VSync, 480x270 intern, Fenster 1440x810):
+
+| Phase | Mittel | 99 % | längstes Bild | Remesh-Spitze |
+|---|---|---|---|---|
+| Rundgang | 1 690 fps, 0,59 ms | 2,06 ms | 4,9 ms | 0 ms |
+| 20 Raketen | 1 716 fps, 0,58 ms | 2,12 ms | 13,1 ms | 3,6 ms |
+| Haftladungen | 1 771 fps, 0,56 ms | 1,75 ms | 28,2 ms | 3,9 ms |
+| Bohrer | 1 761 fps, 0,57 ms | 2,02 ms | 7,0 ms | 3,4 ms |
+
+Die langen Einzelbilder kommen aus dem Tick (Abtrag, Flood-Fill und neue Trümmer, vier Haftladungen zugleich), nicht vom Remesh, das im Budget von 4 ms bleibt.
 
 ## Demo-Karte
 

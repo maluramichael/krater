@@ -4,7 +4,7 @@ use krater_engine::camera::FlyCamera;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
-krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync]
+krater [<szene>] [--cam x,y,z,yaw,pitch] [--dither] [--no-vsync] [--demo [--out ordner]]
 krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [--waffe N] [--feuer S] [--warten S] [--zuenden] [--krater x,y,z,r]... [--out bild.png] [--bench N]
 
   <szene>        Karte (`maps/<name>.ron`), `huegel` (SDF-Testwelt) oder `test` (Würfelgitter).
@@ -12,6 +12,8 @@ krater --shot <szene> [--cam x,y,z,yaw,pitch] [--dither] [--sim S] [--walk S] [-
   --cam          Startkamera: Position in Metern, Gier und Nickwinkel in Grad (Standard: je nach Szene).
   --dither       Ordered Dithering vor der Palette (im Fenster mit F2 umschaltbar).
   --no-vsync     Im Fenster nicht auf den Bildschirm warten (fps messen).
+  --demo         30 s automatischer Lauf im Fenster (Rundgang, 20 Raketen, Haftladungen, Bohrer), misst
+                 Bildzeiten und speichert Screenshots nach --out (Standard: demo), schließt danach.
   --shot         Ohne Fenster rendern.
   --krater ...   Vor dem Bild einen Krater sprengen (Mitte in Metern, Grundradius), mehrfach möglich.
                  Mit --sim, --warten oder einer Waffe läuft er durchs Spiel: Was danach keinen Halt hat, stürzt ein.
@@ -41,6 +43,8 @@ pub enum Command {
         camera: Option<FlyCamera>,
         dither: bool,
         vsync: bool,
+        /// Demo-Lauf, Screenshots in diesen Ordner.
+        demo: Option<PathBuf>,
     },
     Shot {
         scene: Scene,
@@ -100,6 +104,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
     let mut bench: Option<u32> = None;
     let mut dither = false;
     let mut vsync = true;
+    let mut demo = false;
     let mut craters: Vec<([f32; 3], f32)> = Vec::new();
     let mut weapon: Option<u8> = None;
     let mut fire = 0.0;
@@ -146,6 +151,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             "--walk" => sim_walk = Some(seconds("--walk", value("--walk")?)?),
             "--dither" => dither = true,
             "--no-vsync" => vsync = false,
+            "--demo" => demo = true,
             s if s.starts_with('-') => return Err(format!("unbekannte Option {s}")),
             s if scene.is_none() => scene = Some(scene_from(s)),
             s => return Err(format!("überzähliges Argument {s}")),
@@ -160,8 +166,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             if out.is_none() && bench.is_none() {
                 return Err("--shot braucht --out bild.png oder --bench N".into());
             }
-            if !vsync {
-                return Err("--no-vsync gilt nur im Fenster".into());
+            if !vsync || demo {
+                return Err("--no-vsync und --demo gelten nur im Fenster".into());
             }
             let sim = match (sim_idle, sim_walk) {
                 (None, None) => None,
@@ -182,7 +188,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             })
         }
         None => {
-            if out.is_some()
+            if (out.is_some() && !demo)
                 || bench.is_some()
                 || sim_idle.is_some()
                 || sim_walk.is_some()
@@ -192,13 +198,17 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                 || wait > 0.0
                 || detonate
             {
-                return Err("--out, --bench, --sim, --walk und --krater gibt es nur zusammen mit --shot".into());
+                return Err(
+                    "--out (außer mit --demo), --bench, --sim, --walk und --krater gibt es nur zusammen mit --shot"
+                        .into(),
+                );
             }
             Ok(Command::Play {
                 scene: scene.unwrap_or_else(|| Scene::Map(PathBuf::from(DEFAULT_MAP))),
                 camera,
                 dither,
                 vsync,
+                demo: demo.then(|| out.unwrap_or_else(|| PathBuf::from("demo"))),
             })
         }
     }
@@ -222,6 +232,7 @@ mod tests {
                 camera: None,
                 dither: false,
                 vsync: true,
+                demo: None,
             }
         );
         assert_eq!(
@@ -231,8 +242,24 @@ mod tests {
                 camera: None,
                 dither: true,
                 vsync: false,
+                demo: None,
             }
         );
+        assert_eq!(
+            p(&["--demo", "--no-vsync", "--out", "bilder"]).unwrap(),
+            Command::Play {
+                scene: Scene::Map(PathBuf::from(DEFAULT_MAP)),
+                camera: None,
+                dither: false,
+                vsync: false,
+                demo: Some(PathBuf::from("bilder")),
+            }
+        );
+        assert!(
+            matches!(p(&["--demo"]).unwrap(), Command::Play { demo: Some(d), .. } if d == std::path::Path::new("demo"))
+        );
+        assert!(p(&["--out", "x.png"]).is_err());
+        assert!(p(&["--shot", "test", "--demo", "--out", "x.png"]).is_err());
     }
 
     #[test]

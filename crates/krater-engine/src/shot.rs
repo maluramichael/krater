@@ -58,32 +58,24 @@ fn renderer(
     r
 }
 
-/// Rendert das Low-Res-Bild und liest es als dichte RGBA-Bytes zurück.
-pub fn render_rgba(
-    scene: &Scene,
-    assets: &RenderAssets,
-    camera: &FlyCamera,
+/// Liest eine Rgba8-Textur in Low-Res-Größe als dichte RGBA-Bytes zurück (wartet auf die GPU).
+pub fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
     res: RenderResolution,
-    dither: bool,
-    extras: &FrameExtras,
-) -> Result<(Vec<u8>, ShotReport), GpuError> {
-    let gpu = Gpu::new(new_instance(), None)?;
-    let r = renderer(&gpu, scene, assets, res, dither, extras);
-
+) -> Result<Vec<u8>, GpuError> {
     let padded = padded_bytes_per_row(res.width);
-    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("shot-readback"),
         size: padded as u64 * res.height as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-
-    let start = Instant::now();
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    r.draw(&gpu.queue, &mut encoder, camera);
+    let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
-            texture: r.color_texture(),
+            texture,
             mip_level: 0,
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
@@ -102,13 +94,13 @@ pub fn render_rgba(
             depth_or_array_layers: 1,
         },
     );
-    gpu.queue.submit([encoder.finish()]);
+    queue.submit([encoder.finish()]);
 
     let (tx, rx) = std::sync::mpsc::channel();
     readback.map_async(wgpu::MapMode::Read, .., move |r| {
         let _ = tx.send(r);
     });
-    gpu.device
+    device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| GpuError(format!("GPU-Wartezeit fehlgeschlagen: {e}")))?;
     rx.recv()
@@ -121,6 +113,26 @@ pub fn render_rgba(
         unpad_rows(&view, res.width, res.height, padded)
     };
     readback.unmap();
+    Ok(pixels)
+}
+
+/// Rendert das Low-Res-Bild und liest es als dichte RGBA-Bytes zurück.
+pub fn render_rgba(
+    scene: &Scene,
+    assets: &RenderAssets,
+    camera: &FlyCamera,
+    res: RenderResolution,
+    dither: bool,
+    extras: &FrameExtras,
+) -> Result<(Vec<u8>, ShotReport), GpuError> {
+    let gpu = Gpu::new(new_instance(), None)?;
+    let r = renderer(&gpu, scene, assets, res, dither, extras);
+
+    let start = Instant::now();
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    r.draw(&gpu.queue, &mut encoder, camera);
+    gpu.queue.submit([encoder.finish()]);
+    let pixels = read_texture(&gpu.device, &gpu.queue, r.color_texture(), res)?;
     let report = ShotReport {
         width: res.width,
         height: res.height,

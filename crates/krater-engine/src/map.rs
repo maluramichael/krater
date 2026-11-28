@@ -285,5 +285,16 @@ mod tests {
                 .raycast(below, Vec3::NEG_Y, 30.0)
                 .is_some_and(|hit| hit.y < feet.y - 3.0)
         );
+        // Keine unsichtbaren Flächen, wo Luft-Brushes aneinanderstoßen (Himmel, Terrassen, Stollen).
+        let mut s = crate::world::Sampler::new(&world);
+        for p in [
+            Vec3::new(48.0, 20.0, 40.0),
+            Vec3::new(48.0, 16.0, 50.0),
+            Vec3::new(48.0, 12.0, 60.0),
+            Vec3::new(26.0, 9.5, 56.0),
+            Vec3::new(84.0, 17.5, 50.0),
+        ] {
+            assert!(s.sample(p) > 0.5, "Fläche mit Abstand {} bei {p}", s.sample(p));
+        }
     }
 }

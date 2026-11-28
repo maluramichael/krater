@@ -12,6 +12,7 @@ pub mod chunk;
 pub mod config;
 pub mod crater;
 pub mod debris;
+pub mod demo;
 pub mod font;
 pub mod game;
 pub mod gpu;

@@ -58,6 +58,11 @@ impl Game {
         }
     }
 
+    /// Spielzeit in Sekunden seit dem Start.
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
     /// Gesammelte Sounds abholen.
     pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
         std::mem::take(&mut self.sounds)
