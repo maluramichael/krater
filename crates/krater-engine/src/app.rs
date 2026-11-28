@@ -8,6 +8,7 @@
 //! Spiel und Waffen laufen im festen 60-Hz-Takt, die Kamera wird zwischen den Ticks interpoliert.
 
 use crate::assets::RenderAssets;
+use crate::audio::Audio;
 use crate::camera::FlyCamera;
 use crate::config::RenderResolution;
 use crate::game::{Game, GameInput};
@@ -85,6 +86,8 @@ struct State {
     grabbed: bool,
     /// Spiel mit Welt, Spieler und Waffen; ohne Welt gibt es nur die Fly-Kamera.
     game: Option<Game>,
+    /// Ton, `None` ohne Audiogerät oder ohne Sounddateien.
+    audio: Option<Audio>,
     craters: u32,
     palette: [[u8; 3]; 64],
     /// Linke Maustaste gehalten (bei gefangener Maus).
@@ -147,6 +150,13 @@ impl State {
         let player = scene_data.spawn_player();
         // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
         let game = scene_data.world.as_ref().map(|w| Game::new((**w).clone(), player));
+        let audio = match Audio::new(&crate::assets::assets_dir().join("sounds")) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                eprintln!("krater: ohne Ton ({e})");
+                None
+            }
+        };
         let now = Instant::now();
         Ok(Self {
             window,
@@ -158,6 +168,7 @@ impl State {
             keys: HashSet::new(),
             grabbed: false,
             game,
+            audio,
             craters: 0,
             palette: assets.palette,
             fire: false,
@@ -295,6 +306,15 @@ impl State {
             }
         }
 
+        if let Some(game) = self.game.as_mut() {
+            let sounds = game.take_sounds();
+            if let Some(audio) = self.audio.as_mut() {
+                audio.set_listener(camera.position, camera.yaw, camera.pitch);
+                audio.play(&sounds);
+                audio.drill(game.weapons.drilling().then(|| camera.position + camera.forward()));
+            }
+        }
+
         self.fps_frames += 1;
         let elapsed = now - self.fps_window;
         if elapsed >= Duration::from_secs(1) {
@@ -335,6 +355,7 @@ impl State {
         };
         let view = frame.texture.create_view(&Default::default());
         self.remesh_step();
+        let camera = &self.game.as_ref().map_or(*camera, |g| g.shaken(camera));
         if let Some(game) = &self.game {
             let size = (self.scene.resolution().width, self.scene.resolution().height);
             let extras = game.extras(camera, true, size, &self.palette);

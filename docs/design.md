@@ -76,7 +76,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-09. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-10. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -96,6 +96,8 @@ Stand K-09. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `weapons` | Vier Waffen mit Munition, Projektilen, Splash, Funken, Viewmodels und HUD |
 | `game` | Spielzustand pro Tick: Welt, Spieler, Waffen, Trümmer, Remesh |
 | `debris` | Flood-Fill nach Inseln, Trümmerkörper mit rapier3d, Brocken |
+| `particles` | Billboard-Partikel: Explosion, Rauch, Staub, Funken |
+| `audio` | Sound-Ereignisse und räumliche Wiedergabe mit kira |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
@@ -145,6 +147,14 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Darstellung: Viewmodels aus gedrehten Boxen in einem eigenen Pass mit frischer Tiefe, Projektile und Funken als dynamisches Mesh, Explosionsblitze als zusätzliche Punktlichter. Das HUD (Fadenkreuz, Waffe, Munition, eigener 5x7-Bitmap-Font) blendet der Post-Pass nach der Palette ein, die Farben kommen aus der Palette.
   - `game::Game` bündelt Welt, Spieler, Waffen und Remesh-Warteschlange für Fenster und `--shot`. Headless: `--shot <karte> --waffe N --feuer S --warten S --zuenden`.
 
+  Umsetzung Effekte und Ton (K-10), Module `particles`, `audio`, `tools/sfxgen`:
+
+  - Partikel sind Billboards zur Kamera im dynamischen Mesh. Ohne Alpha-Blending: Die Deckung steckt im AO-Feld des Eckpunkts, der Shader stanzt per Bayer-Raster 4x4 aus (Material 100 leuchtend und unbeleuchtet, 101 beleuchtet für Rauch und Staub). Leuchtfarben bleiben unter 1, sonst landen sie in der Palette auf Weiß.
+  - Explosion ab 1 m Radius: Blitz (0,12 s), Feuerball (12 Partikel pro Meter Radius, steigt auf, bremst), Rauch (bis 3 s, wächst, wird durchsichtig), Staub mit Schwerkraft, alles aus dem Loch heraus (Gradient des SDF am Einschlag). Dazu bleibt das Punktlicht aus K-08. Treffer von Gewehr und Bohrer geben Funken und eine kleine Staubwolke. Höchstens 4 000 Partikel.
+  - Mündungsfeuer: achtzackiger Stern an der Laufspitze im Viewmodel-Pass (0,05 s Gewehr, 0,08 s Rakete) plus kurzes Punktlicht.
+  - Kamera-Wackeln: Trauma 0 bis 1, Explosionen addieren Radius mal 0,3 abnehmend bis zum zehnfachen Radius, klingt mit 1,2 pro Sekunde ab. Gier und Neigung zittern mit Trauma² mal 3 Grad.
+  - Ton: `Game` sammelt Sound-Ereignisse (Schuss, Rakete, Explosion groß ab 2,5 m Radius, sonst klein, Schritt alle 1,9 m auf dem Boden, Klicken bei Waffenwechsel, Wurf und leerem Magazin). Das Fenster spielt sie mit kira 0.12 je auf einer eigenen räumlichen Spur ab (Abstand 2 m voll, Reichweite 15 bis 120 m je Sound), die Ohren sitzen an der Kamera. Der Bohrer läuft als Schleife, solange gebohrt wird. Ohne Audiogerät bleibt das Spiel stumm.
+
 ## Assets
 
 - Texturen kommen aus einem eigenen Generator (`tools/texgen`, Rust-Binary): prozedural, kachelbar, 64x64, auf die Palette reduziert, fester Seed. Ausgabe nach `assets/textures/`, dazu ein Übersichtsbild.
@@ -152,6 +162,8 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   Umsetzung (K-04): `cargo run --release -p texgen` schreibt `assets/palette.png` (8 x 8 Pixel, eine Zeile pro Rampe, dunkel links) und `assets/textures/<name>.png` für `fels`, `geroell`, `erde`, `beton`, `metallplatten`, `rost`, `grundgestein`, `krater` (Krater-Innenseite), dazu `_uebersicht.png` mit jeder Kachel 3 x 3. Die Palette hat acht Rampen zu je acht Stufen: Neutralgrau, Warmgrau, Erdbraun, Ocker, Rost, Stahl, Ruß, Oliv. Kachelbar sind die Texturen, weil sie nur periodisches Wert- und Zellrauschen (Periode eine Kachel) nutzen. Jede Textur wird auf ihre eigenen Rampen quantisiert, damit Zwischentöne nicht in fremde Farben kippen. Gleicher Seed (`--seed`, Standard 1) ergibt bitgleiche Bilder. Die erzeugten Bilder liegen im Repo, damit das Spiel ohne Generatorlauf startet.
 - Waffen- und Kistenmodelle: Low-Poly, im Code aus Grundformen gebaut.
 - Sounds: prozedural erzeugt (sfxr-Stil), Ausgabe als WAV nach `assets/sounds/`.
+
+  Umsetzung (K-10): `cargo run --release -p sfxgen` schreibt WAV (44,1 kHz, 16 Bit, mono) für `schuss`, `rakete`, `explosion_gross`, `explosion_klein`, `bohrer`, `schritt`, `klick`. Bausteine: weißes Rauschen, Tiefpässe erster Ordnung (Bandpass als Differenz), Hüllkurven mit exponentiellem Abfall, Sinus-Sweeps für den tiefen Wumms. Jeder Sound wird auf 0,9 Spitze normalisiert und am Ende ausgeblendet. Der Bohrer ist eine nahtlose Schleife: Frequenzen passen ganzzahlig in eine Sekunde, das Rauschen wiederholt sich mit der Länge, die Filter laufen eine Periode ein. Gleicher Seed ergibt bitgleiche Dateien, die WAVs liegen im Repo.
 - Keine Assets aus Red Faction oder anderen Spielen.
 
 ## Demo-Karte

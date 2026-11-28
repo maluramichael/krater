@@ -4,6 +4,7 @@
 
 pub mod app;
 pub mod assets;
+pub mod audio;
 pub mod bake;
 pub mod brush;
 pub mod camera;
@@ -20,6 +21,7 @@ pub mod material;
 pub mod mesh;
 pub mod meshing;
 pub mod noise;
+pub mod particles;
 pub mod player;
 pub mod render;
 pub mod scene;

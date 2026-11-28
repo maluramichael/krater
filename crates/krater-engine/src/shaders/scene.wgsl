@@ -2,6 +2,8 @@
 // Albedo: Triplanar nach der dominanten Achse der Flächennormale, eine Kachel auf `tile_m` Meter,
 // Nearest-Sampler. Licht pro Eckpunkt: Umgebung mal AO, Sonne, Punktlichter. Danach linearer Nebel.
 // Die Palette kommt erst im Post-Pass (post.wgsl).
+// Partikel (Material 100 leuchtend, 101 beleuchtet, siehe particles.rs) tragen ihre Deckung im AO-Feld
+// und werden per Bayer-Raster ausgestanzt statt geblendet.
 
 const MAX_LIGHTS: u32 = 16u;
 
@@ -38,7 +40,18 @@ struct VsOut {
     @location(2) color: vec3<f32>,
     @location(3) light: vec3<f32>,
     @location(4) @interpolate(flat) material: u32,
+    @location(5) alpha: f32,
 };
+
+const MAT_GLOW: u32 = 100u;
+const MAT_SMOKE: u32 = 101u;
+
+const BAYER: array<f32, 16> = array<f32, 16>(
+    0.0, 8.0, 2.0, 10.0,
+    12.0, 4.0, 14.0, 6.0,
+    3.0, 11.0, 1.0, 9.0,
+    15.0, 7.0, 13.0, 5.0,
+);
 
 fn attenuation(d: f32, radius: f32) -> f32 {
     let x = clamp(d / radius, 0.0, 1.0);
@@ -49,8 +62,10 @@ fn attenuation(d: f32, radius: f32) -> f32 {
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     let n = normalize(v.normal);
-    var light = g.ambient.rgb * v.ao;
-    light += g.sun_color.rgb * max(dot(n, g.sun_dir.xyz), 0.0) * (0.5 + 0.5 * v.ao);
+    let particle = v.material >= MAT_GLOW;
+    let ao = select(v.ao, 1.0, particle);
+    var light = g.ambient.rgb * ao;
+    light += g.sun_color.rgb * max(dot(n, g.sun_dir.xyz), 0.0) * (0.5 + 0.5 * ao);
     let count = min(u32(g.params.z), MAX_LIGHTS);
     for (var i = 0u; i < count; i++) {
         let pr = g.lights[i * 2u];
@@ -58,7 +73,9 @@ fn vs_main(v: VsIn) -> VsOut {
         let to_light = pr.xyz - v.position;
         let d = length(to_light);
         let lambert = max(dot(n, to_light / max(d, 1e-4)), 0.0);
-        light += col * lambert * attenuation(d, pr.w) * (0.6 + 0.4 * v.ao);
+        // Partikel nehmen Licht von allen Seiten, sonst wäre Rauch auf der Rückseite der Blitze schwarz.
+        let facing = select(lambert, 1.0, particle);
+        light += col * facing * attenuation(d, pr.w) * (0.6 + 0.4 * ao);
     }
 
     var o: VsOut;
@@ -68,6 +85,7 @@ fn vs_main(v: VsIn) -> VsOut {
     o.color = v.color;
     o.light = light;
     o.material = v.material;
+    o.alpha = select(1.0, v.ao, particle);
     return o;
 }
 
@@ -95,13 +113,19 @@ fn triplanar_uv(p: vec3<f32>, n: vec3<f32>) -> vec2<f32> {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    if (i.material >= MAT_GLOW) {
+        let px = vec2<u32>(i.clip.xy);
+        if (i.alpha < (BAYER[(px.y & 3u) * 4u + (px.x & 3u)] + 0.5) / 16.0) {
+            discard;
+        }
+    }
     var albedo = i.color;
     let layer = layer_of(i.material);
     if (layer >= 0) {
         // Level 0 explizit: kein Mip-Mapping (Retro-Look), und erlaubt im nicht-uniformen Zweig.
         albedo = textureSampleLevel(tex, tex_sampler, triplanar_uv(i.world, i.normal), layer, 0.0).rgb;
     }
-    let lit = albedo * i.light;
+    let lit = select(albedo * i.light, albedo, i.material == MAT_GLOW);
     let dist = distance(i.world, g.camera_pos.xyz);
     let fog = clamp((dist - g.params.x) / max(g.params.y - g.params.x, 1e-3), 0.0, 1.0);
     return vec4<f32>(mix(lit, g.fog_color.rgb, fog), 1.0);

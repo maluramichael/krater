@@ -2,13 +2,16 @@
 //! Haftladung (Ballistik, klebt, Fernzündung, Krater 4 m), Bohrer (Tunnel mit 1,2 m Durchmesser).
 //!
 //! Alles läuft im festen Takt in [`Weapons::tick`] und arbeitet direkt auf dem SDF der Welt. Für die
-//! Darstellung liefert das Modul Meshes (Viewmodel, Projektile, Funken), Blitzlichter und ein HUD-Bild.
+//! Darstellung liefert das Modul Meshes (Viewmodel, Projektile), Partikel, Blitzlichter und ein HUD-Bild,
+//! für den Ton Sound-Ereignisse.
 
+use crate::audio::{Sfx, SoundEvent};
 use crate::camera::FlyCamera;
 use crate::crater::{CarveResult, CarveStyle};
 use crate::font;
 use crate::lighting::PointLight;
 use crate::mesh::Mesh;
+use crate::particles::{self, Particles};
 use crate::player::Player;
 use crate::world::{Sampler, World};
 use glam::Vec3;
@@ -108,14 +111,6 @@ pub struct Charge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Spark {
-    position: Vec3,
-    velocity: Vec3,
-    age: f32,
-    life: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 struct Flash {
     position: Vec3,
     color: Vec3,
@@ -131,8 +126,13 @@ pub struct Weapons {
     pub rockets: Vec<Rocket>,
     pub charges: Vec<Charge>,
     cooldown: f32,
-    sparks: Vec<Spark>,
+    /// Funken, Staub und Explosionen.
+    pub effects: Particles,
+    /// Sounds seit dem letzten Abholen.
+    pub sounds: Vec<SoundEvent>,
     flashes: Vec<Flash>,
+    /// Mündungsfeuer, Restzeit in Sekunden.
+    muzzle: f32,
     rng: u32,
     seed: u32,
     /// Rückstoß des Viewmodels, 1 direkt nach dem Schuss, klingt ab.
@@ -161,8 +161,10 @@ impl Weapons {
             rockets: Vec::new(),
             charges: Vec::new(),
             cooldown: 0.0,
-            sparks: Vec::new(),
+            effects: Particles::default(),
+            sounds: Vec::new(),
             flashes: Vec::new(),
+            muzzle: 0.0,
             rng: seed.max(1),
             seed: seed.wrapping_mul(7919),
             kick: 0.0,
@@ -198,17 +200,23 @@ impl Weapons {
     }
 
     fn burst(&mut self, at: Vec3, n: usize, speed: f32) {
-        for _ in 0..n {
-            let d = Vec3::new(self.random() - 0.5, self.random() * 0.8, self.random() - 0.5).normalize_or_zero();
-            let life = 0.2 + self.random() * 0.25;
-            let velocity = d * speed * (0.5 + self.random());
-            self.sparks.push(Spark {
-                position: at,
-                velocity,
-                age: 0.0,
-                life,
-            });
-        }
+        self.effects.sparks(at, n, speed);
+    }
+
+    fn sound(&mut self, sfx: Sfx, position: Vec3) {
+        self.sounds.push(SoundEvent { sfx, position });
+    }
+
+    /// Mündungsfeuer: kurz im Viewmodel und als Licht.
+    fn muzzle_flash(&mut self, at: Vec3, time: f32) {
+        self.muzzle = time;
+        self.flashes.push(Flash {
+            position: at,
+            color: Vec3::new(1.6, 1.1, 0.5),
+            radius: 5.0,
+            age: 0.0,
+            life: time,
+        });
     }
 
     /// Explosion: Krater, Splash mit Rückstoß auf den Spieler, Blitz, Funken.
@@ -250,6 +258,11 @@ impl Weapons {
         self.kick = (self.kick - dt * 6.0).max(0.0);
         self.cooldown -= dt;
 
+        self.muzzle = (self.muzzle - dt).max(0.0);
+
+        let eye = view.position;
+        let fwd = view.forward();
+        let before = self.current;
         if let Some(k) = input.select {
             self.current = k;
         }
@@ -257,9 +270,9 @@ impl Weapons {
             let i = (self.current.index() as i32 + input.cycle).rem_euclid(4) as usize;
             self.current = WeaponKind::ALL[i];
         }
-
-        let eye = view.position;
-        let fwd = view.forward();
+        if self.current != before {
+            self.sound(Sfx::Klick, eye);
+        }
         self.drilling = false;
         if input.fire && self.cooldown <= 0.0 && self.ammo(self.current) > 0 {
             let kind = self.current;
@@ -267,16 +280,21 @@ impl Weapons {
                 WeaponKind::Sturmgewehr => {
                     self.ammo[kind.index()] -= 1;
                     self.kick = 1.0;
+                    self.sound(Sfx::Schuss, eye);
+                    self.muzzle_flash(eye + fwd * 0.9, 0.05);
                     let dir = self.spread(view, RIFLE_SPREAD_DEG);
                     if let Some(hit) = world.raycast(eye, dir, RIFLE_RANGE) {
                         let seed = self.next_seed();
                         out.push(world.carve_with(hit, RIFLE_NICK_M, seed, CarveStyle::ROUND));
                         self.burst(hit - dir * 0.05, 6, 5.0);
+                        self.effects.puff(hit - dir * 0.1, 2);
                     }
                 }
                 WeaponKind::Raketenwerfer => {
                     self.ammo[kind.index()] -= 1;
                     self.kick = 1.0;
+                    self.sound(Sfx::Rakete, eye);
+                    self.muzzle_flash(eye + fwd * 1.0, 0.08);
                     self.rockets.push(Rocket {
                         position: eye + fwd * 0.5,
                         velocity: fwd * ROCKET_SPEED,
@@ -287,6 +305,7 @@ impl Weapons {
                     if self.charges.len() < MAX_CHARGES {
                         self.ammo[kind.index()] -= 1;
                         self.kick = 0.6;
+                        self.sound(Sfx::Klick, eye);
                         self.charges.push(Charge {
                             position: eye + fwd * 0.4,
                             velocity: fwd * CHARGE_THROW + Vec3::Y * 2.5 + player.velocity * 0.5,
@@ -301,10 +320,15 @@ impl Weapons {
                         let seed = self.next_seed();
                         out.push(world.carve_with(hit + fwd * 0.25, DRILL_RADIUS, seed, CarveStyle::ROUND));
                         self.burst(hit - fwd * 0.1, 2, 4.0);
+                        self.effects.puff(hit - fwd * 0.2, 1);
                     }
                 }
             }
             self.cooldown = kind.cooldown();
+        } else if input.fire && self.cooldown <= 0.0 && self.ammo(self.current) == 0 {
+            // Leer: Klicken, nicht in jedem Tick.
+            self.sound(Sfx::Klick, eye);
+            self.cooldown = 0.3;
         } else if input.fire && self.current == WeaponKind::Bohrer && self.ammo(WeaponKind::Bohrer) > 0 {
             self.drilling = true;
         }
@@ -360,12 +384,7 @@ impl Weapons {
             }
         }
 
-        for sp in &mut self.sparks {
-            sp.velocity.y -= GRAVITY * dt;
-            sp.position += sp.velocity * dt;
-            sp.age += dt;
-        }
-        self.sparks.retain(|s| s.age < s.life);
+        self.effects.tick(dt);
         for f in &mut self.flashes {
             f.age += dt;
         }
@@ -385,7 +404,12 @@ impl Weapons {
             .collect()
     }
 
-    /// Projektile und Funken in Weltkoordinaten (werden von Wänden verdeckt).
+    /// Wird gerade gebohrt (für die Bohrer-Schleife im Ton)?
+    pub fn drilling(&self) -> bool {
+        self.drilling
+    }
+
+    /// Projektile in Weltkoordinaten (werden von Wänden verdeckt). Partikel kommen aus `effects`.
     pub fn world_mesh(&self) -> Mesh {
         let mut m = Mesh::default();
         let axes = [Vec3::X, Vec3::Y, Vec3::Z];
@@ -413,15 +437,6 @@ impl Weapons {
                 [0.4, 0.05, 0.05]
             };
             m.push_oriented_box(c.position + Vec3::Y * 0.08, Vec3::splat(0.025), axes, blink);
-        }
-        for s in &self.sparks {
-            let k = 1.0 - s.age / s.life;
-            m.push_oriented_box(
-                s.position,
-                Vec3::splat(0.03),
-                axes,
-                [3.0 * k + 0.5, 2.0 * k + 0.3, 0.4 * k],
-            );
         }
         m
     }
@@ -484,6 +499,34 @@ impl Weapons {
                     m.push_oriented_box(at(0.22, -0.22, z), Vec3::new(h, h, 0.04), [rr, uu, -f], col);
                 }
             }
+        }
+        if self.muzzle > 0.0 {
+            let tip = match self.current {
+                WeaponKind::Raketenwerfer => at(0.26, -0.19, 0.98),
+                _ => at(0.22, -0.18, 0.9),
+            };
+            let size = if self.current == WeaponKind::Raketenwerfer {
+                0.09
+            } else {
+                0.05
+            };
+            // Quadrat plus um 45 Grad gedrehtes Quadrat ergibt einen achtzackigen Stern.
+            let (dr, du) = (
+                (r + u) * std::f32::consts::FRAC_1_SQRT_2,
+                (u - r) * std::f32::consts::FRAC_1_SQRT_2,
+            );
+            particles::billboard(&mut m, tip, size, r, u, -f, [1.0, 0.5, 0.08], 0.75, true);
+            particles::billboard(
+                &mut m,
+                tip - f * 0.005,
+                size * 0.8,
+                dr,
+                du,
+                -f,
+                [1.0, 0.8, 0.35],
+                1.0,
+                true,
+            );
         }
         m
     }
