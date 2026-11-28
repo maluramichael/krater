@@ -55,6 +55,25 @@ Jede neue Abhängigkeit vor dem Hinzufügen auf crates.io prüfen (Name, Autor, 
 - Licht: Vertex-Licht aus wenigen Punktlichtern plus Umgebungslicht, Ambient Occlusion aus dem SDF. Linearer Nebel.
 - **Headless-Modus:** `krater --shot <map> --cam x,y,z,yaw,pitch --out bild.png` rendert offscreen ins Low-Res-Ziel und schreibt ein PNG. Das ist der Sichtnachweis für jede Karte, auch aus Sessions ohne Fenster.
 
+## Module
+
+Stand K-01. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+
+| Modul | Inhalt |
+|---|---|
+| `config` | Eckwerte: Voxelgröße, Chunkgröße, interne Auflösung |
+| `camera` | Fly-Kamera (Position, Gier, Nickwinkel in Grad), View- und Projektionsmatrix, Parser für `--cam` |
+| `testscene` | Mesh-Typen (Eckpunkt mit flacher Normale und Farbe) und die Testszene: Schachbrettboden plus Würfelgitter |
+| `gpu` | Instanz, Adapter, Device. Ohne Adapter zweiter Versuch mit `force_fallback_adapter`, `KRATER_FORCE_FALLBACK=1` erzwingt ihn |
+| `render` | Szenen-Pass ins Low-Res-Ziel (Farbe sRGB, Tiefe), Blit mit Nearest-Filter und ganzzahliger Skalierung aufs Fenster |
+| `shot` | Headless: offscreen rendern, zurücklesen, PNG schreiben |
+| `app` | winit-Fenster, Surface, Eingabe, Fly-Steuerung |
+| `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot`, `--cam`, `--out` |
+
+Steuerung im Fenster: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter, Shift schneller, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps und die aktuelle Kamera im `--cam`-Format.
+
+Bis das Levelformat steht, kennt `--shot` nur die Szene `test`.
+
 ## Spieler und Waffen
 
 - Ego-Steuerung: Laufen, Springen, Ducken, Maus-Look. Kollision als Kapsel gegen das SDF.

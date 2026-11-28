@@ -1,0 +1,263 @@
+//! Fensterbetrieb: winit-Fenster, wgpu-Surface, Fly-Kamera über der Szene.
+//!
+//! Steuerung: Linksklick fängt die Maus, WASD fliegen, Leertaste hoch, C oder Strg runter,
+//! Shift schneller. Escape gibt die Maus frei, ein zweites Escape beendet.
+
+use crate::camera::FlyCamera;
+use crate::config::RenderResolution;
+use crate::gpu::{Gpu, new_instance};
+use crate::render::{Blitter, SceneRenderer, blit_viewport};
+use crate::testscene::Mesh;
+use glam::Vec3;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{CursorGrabMode, Window, WindowId};
+
+const FLY_SPEED: f32 = 8.0;
+const FAST_FACTOR: f32 = 4.0;
+const MOUSE_DEG_PER_PIXEL: f32 = 0.12;
+
+/// Öffnet das Fenster und läuft, bis es geschlossen wird.
+pub fn run(mesh: Mesh, camera: FlyCamera, res: RenderResolution) -> Result<(), Box<dyn std::error::Error>> {
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = App {
+        mesh,
+        camera,
+        res,
+        state: None,
+        error: None,
+    };
+    event_loop.run_app(&mut app)?;
+    match app.error {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
+}
+
+struct App {
+    mesh: Mesh,
+    camera: FlyCamera,
+    res: RenderResolution,
+    state: Option<State>,
+    error: Option<String>,
+}
+
+struct State {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    gpu: Gpu,
+    scene: SceneRenderer,
+    blitter: Blitter,
+    keys: HashSet<KeyCode>,
+    grabbed: bool,
+    last_frame: Instant,
+    fps_window: Instant,
+    fps_frames: u32,
+}
+
+impl State {
+    fn new(event_loop: &ActiveEventLoop, mesh: &Mesh, res: RenderResolution) -> Result<Self, String> {
+        let attrs = Window::default_attributes()
+            .with_title("krater")
+            .with_inner_size(PhysicalSize::new(res.width * 3, res.height * 3));
+        let window = Arc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
+        let instance = new_instance();
+        let surface = instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
+        let gpu = Gpu::new(instance, Some(&surface)).map_err(|e| e.to_string())?;
+
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(&gpu.adapter);
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| f.is_srgb())
+            .or_else(|| caps.formats.first().copied())
+            .ok_or("Surface passt zu keinem Format des Adapters")?;
+        let mut config = surface
+            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .ok_or("Surface wird vom Adapter nicht unterstützt")?;
+        config.format = format;
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(&gpu.device, &config);
+
+        let scene = SceneRenderer::new(&gpu.device, res, mesh);
+        let blitter = Blitter::new(&gpu.device, format, scene.color_view());
+        let now = Instant::now();
+        Ok(Self {
+            window,
+            surface,
+            config,
+            gpu,
+            scene,
+            blitter,
+            keys: HashSet::new(),
+            grabbed: false,
+            last_frame: now,
+            fps_window: now,
+            fps_frames: 0,
+        })
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        if size.width > 0 && size.height > 0 {
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.surface.configure(&self.gpu.device, &self.config);
+        }
+    }
+
+    fn set_grab(&mut self, grab: bool) {
+        if grab {
+            let ok = self
+                .window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+                .is_ok();
+            self.window.set_cursor_visible(!ok);
+            self.grabbed = ok;
+        } else {
+            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+            self.window.set_cursor_visible(true);
+            self.grabbed = false;
+        }
+    }
+
+    fn update(&mut self, camera: &mut FlyCamera) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+
+        let key = |k: KeyCode| self.keys.contains(&k);
+        let axis = |pos: KeyCode, neg: KeyCode| key(pos) as i32 as f32 - key(neg) as i32 as f32;
+        let local = Vec3::new(
+            axis(KeyCode::KeyD, KeyCode::KeyA),
+            key(KeyCode::Space) as i32 as f32 - (key(KeyCode::KeyC) || key(KeyCode::ControlLeft)) as i32 as f32,
+            axis(KeyCode::KeyW, KeyCode::KeyS),
+        );
+        let speed = if key(KeyCode::ShiftLeft) {
+            FLY_SPEED * FAST_FACTOR
+        } else {
+            FLY_SPEED
+        };
+        camera.fly(local, speed, dt);
+
+        self.fps_frames += 1;
+        let elapsed = now - self.fps_window;
+        if elapsed >= Duration::from_secs(1) {
+            let fps = self.fps_frames as f32 / elapsed.as_secs_f32();
+            let p = camera.position;
+            self.window.set_title(&format!(
+                "krater  {fps:.0} fps  cam {:.1},{:.1},{:.1},{:.0},{:.0}",
+                p.x, p.y, p.z, camera.yaw, camera.pitch
+            ));
+            self.fps_frames = 0;
+            self.fps_window = now;
+        }
+    }
+
+    fn render(&mut self, camera: &FlyCamera) {
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f) => f,
+            wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                self.surface.configure(&self.gpu.device, &self.config);
+                f
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.gpu.device, &self.config);
+                return;
+            }
+            _ => return,
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.scene.draw(&self.gpu.queue, &mut encoder, camera);
+        let viewport = blit_viewport(self.scene.resolution(), self.config.width, self.config.height);
+        self.blitter.draw(&mut encoder, &view, viewport);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.window.pre_present_notify();
+        self.gpu.queue.present(frame);
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        match State::new(event_loop, &self.mesh, self.res) {
+            Ok(s) => self.state = Some(s),
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => state.resize(size),
+            WindowEvent::Focused(false) => {
+                state.keys.clear();
+                state.set_grab(false);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if !state.grabbed => state.set_grab(true),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                match event.state {
+                    ElementState::Pressed => {
+                        if code == KeyCode::Escape && !event.repeat {
+                            if state.grabbed {
+                                state.set_grab(false);
+                            } else {
+                                event_loop.exit();
+                            }
+                        }
+                        state.keys.insert(code);
+                    }
+                    ElementState::Released => {
+                        state.keys.remove(&code);
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                state.update(&mut self.camera);
+                state.render(&self.camera);
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let (Some(state), DeviceEvent::MouseMotion { delta }) = (self.state.as_ref(), event)
+            && state.grabbed
+        {
+            self.camera
+                .apply_mouse(delta.0 as f32, delta.1 as f32, MOUSE_DEG_PER_PIXEL);
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(state) = self.state.as_ref() {
+            state.window.request_redraw();
+        }
+    }
+}

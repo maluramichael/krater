@@ -1,5 +1,11 @@
 //! Engine von krater: Welt (SDF), Renderer, Spieler, Zerstörung.
 //!
-//! Die Module kommen mit den Karten K-01 bis K-12, siehe `docs/design.md`.
+//! Die Module kommen mit den Karten K-01 bis K-12, siehe `docs/design.md` (Abschnitt "Module").
 
+pub mod app;
+pub mod camera;
 pub mod config;
+pub mod gpu;
+pub mod render;
+pub mod shot;
+pub mod testscene;
