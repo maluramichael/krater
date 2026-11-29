@@ -85,6 +85,15 @@ pub enum Entity {
     Munitionskiste { pos: [f32; 3] },
     /// Sprengfass, `pos` ist die Mitte der Unterseite.
     Fass { pos: [f32; 3] },
+    /// Abrissziel: Quader von `min` bis `max` (Meter), zerstört ab 70 Prozent verlorener Voxel.
+    /// `anteil` (0 bis 1) überschreibt die Schwelle für sehr feste Ziele wie den Bunker.
+    Ziel {
+        name: String,
+        min: [f32; 3],
+        max: [f32; 3],
+        #[serde(default)]
+        anteil: Option<f32>,
+    },
 }
 
 /// Sonne: Richtung zur Sonne und Farbe (linear RGB).

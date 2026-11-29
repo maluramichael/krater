@@ -22,6 +22,7 @@ pub mod material;
 pub mod mesh;
 pub mod meshing;
 pub mod noise;
+pub mod objectives;
 pub mod particles;
 pub mod player;
 pub mod props;

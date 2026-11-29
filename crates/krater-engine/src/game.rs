@@ -7,6 +7,7 @@ use crate::crater::RemeshQueue;
 use crate::debris::{CollapseReport, Debris};
 use crate::font;
 use crate::map::Entity;
+use crate::objectives::{self, Objective};
 use crate::player::{Player, PlayerInput, TICK};
 use crate::props::{self, Barrel, Pickup, RESPAWN_S};
 use crate::render::FrameExtras;
@@ -45,6 +46,10 @@ pub struct Game {
     pub pickups: Vec<Pickup>,
     /// Sprengfässer, die noch stehen.
     pub barrels: Vec<Barrel>,
+    /// Abrissziele der Karte.
+    pub objectives: Vec<Objective>,
+    /// Spielzeit, zu der das letzte Ziel fiel.
+    pub finished: Option<f32>,
     /// Kurze Meldung im HUD und ihre Restzeit in Sekunden.
     pub notice: Option<(String, f32)>,
     time: f32,
@@ -53,6 +58,8 @@ pub struct Game {
 
 /// So lange steht eine Meldung im HUD (Sekunden).
 const NOTICE_S: f32 = 2.0;
+/// So lange steht die Schlussmeldung.
+const FINISH_NOTICE_S: f32 = 8.0;
 
 impl Game {
     pub fn new(world: World, player: Player) -> Self {
@@ -67,22 +74,43 @@ impl Game {
             shake: 0.0,
             pickups: Vec::new(),
             barrels: Vec::new(),
+            objectives: Vec::new(),
+            finished: None,
             notice: None,
             time: 0.0,
             stride: 0.0,
         }
     }
 
-    /// Übernimmt die spielrelevanten Entities einer Karte (Munitionskisten, Sprengfässer).
+    /// Übernimmt die spielrelevanten Entities einer Karte (Munitionskisten, Sprengfässer, Ziele).
     pub fn with_entities(mut self, entities: &[Entity]) -> Self {
         self.pickups = props::pickups(entities);
         self.barrels = props::barrels(entities);
+        self.objectives = objectives::objectives(&self.world, entities);
         self
     }
 
     /// Meldung ins HUD.
     pub fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), NOTICE_S));
+    }
+
+    /// Ziele nach einem Abtrag im Voxelquader `lo..=hi` neu zählen, Meldungen für gefallene Ziele.
+    fn objectives_after_carve(&mut self, lo: glam::IVec3, hi: glam::IVec3) {
+        let mut fallen = Vec::new();
+        for o in &mut self.objectives {
+            if o.after_carve(&self.world, lo, hi) {
+                fallen.push(o.name.clone());
+            }
+        }
+        for name in fallen {
+            self.notify(format!("{name} ZERSTÖRT"));
+        }
+        if self.finished.is_none() && !self.objectives.is_empty() && self.objectives.iter().all(|o| o.destroyed) {
+            self.finished = Some(self.time);
+            let text = format!("ALLE ZIELE ZERSTÖRT IN {}", objectives::clock(self.time));
+            self.notice = Some((text, FINISH_NOTICE_S));
+        }
     }
 
     /// Kisten herunterzählen, verfügbare Kisten in Reichweite auffüllen lassen.
@@ -175,6 +203,7 @@ impl Game {
             props::ignite_near(&mut self.barrels, r.center, r.radius);
         }
         let c = self.debris.after_carve(&mut self.world, r);
+        self.objectives_after_carve(r.lo, r.hi);
         self.remesh.push(r.dirty.iter().copied());
         self.remesh.push(c.dirty.iter().copied());
         self.last_collapse = Some(c);
@@ -246,6 +275,31 @@ impl Game {
         self.debris.tick(&self.world, TICK);
     }
 
+    /// Oben rechts: Zahl der zerstörten Ziele und Zeit, darunter jedes Ziel mit Fortschritt bis zur
+    /// Zerstörung (100 Prozent bei der Schwelle des Ziels). Gefallene Ziele grau.
+    fn objectives_hud(&self, img: &mut image::RgbaImage, palette: &[[u8; 3]; 64]) {
+        if self.objectives.is_empty() {
+            return;
+        }
+        let (text, dim, shadow) = (palette[3 * 8 + 7], palette[4], palette[6 * 8]);
+        let done = self.objectives.iter().filter(|o| o.destroyed).count();
+        let time = objectives::clock(self.finished.unwrap_or(self.time));
+        let mut lines = vec![(format!("ZIELE {done}/{}  {time}", self.objectives.len()), text)];
+        for o in &self.objectives {
+            if o.destroyed {
+                lines.push((o.name.clone(), dim));
+            } else {
+                let pct = (o.progress() / o.threshold * 100.0).min(99.0) as u32;
+                lines.push((format!("{} {pct}%", o.name), text));
+            }
+        }
+        let right = img.width() as i32 - 6;
+        for (i, (line, color)) in lines.iter().enumerate() {
+            let x = right - font::text_width(line) as i32;
+            font::draw_text(img, x, 5 + i as i32 * 10, line, *color, shadow);
+        }
+    }
+
     /// Was zur Welt dazukommt: Projektile, Viewmodel (nur mit `show_weapon`), HUD, Blitzlichter.
     pub fn extras(
         &self,
@@ -270,6 +324,7 @@ impl Game {
             },
             hud: show_weapon.then(|| {
                 let mut img = self.weapons.hud(size.0, size.1, palette);
+                self.objectives_hud(&mut img, palette);
                 if let Some((text, _)) = &self.notice {
                     let x = (size.0 as i32 - font::text_width(text) as i32) / 2;
                     let y = size.1 as i32 * 2 / 3;
@@ -430,11 +485,60 @@ mod tests {
         assert!(after > before, "Symbol über der vollen Kiste fehlt");
     }
 
-    fn quarry() -> Game {
+    fn quarry_map() -> crate::map::Map {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/steinbruch.ron");
-        let map = crate::map::Map::load(&path).unwrap();
+        crate::map::Map::load(&path).unwrap()
+    }
+
+    fn quarry() -> Game {
+        let map = quarry_map();
         let feet = map.start_camera().position - Vec3::Y * crate::map::EYE_HEIGHT_M;
         Game::new(crate::bake::bake(&map), Player::new(feet))
+    }
+
+    /// Ziele fallen durch Krater und Einsturz, die Brücke erst mit dem zweiten Pfeiler. Sind alle
+    /// weg, steht die Zeit und die Schlussmeldung kommt.
+    #[test]
+    fn objectives_fall_with_their_structures() {
+        let map = quarry_map();
+        let mut g = quarry().with_entities(&map.entities);
+        let names: Vec<&str> = g.objectives.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["SCHORNSTEIN", "WASSERTURM", "FÖRDERBRÜCKE", "BUNKER"]);
+        assert!(g.objectives.iter().all(|o| o.initial > 100 && !o.destroyed));
+
+        g.carve(Vec3::new(62.0, 16.6, 27.0), 2.5, 1);
+        assert!(g.objectives[0].destroyed, "{}", g.objectives[0].progress());
+        assert_eq!(g.notice.as_ref().unwrap().0, "SCHORNSTEIN ZERSTÖRT");
+
+        g.carve(Vec3::new(48.0, 9.0, 46.0), 2.0, 2);
+        assert!(!g.objectives[2].destroyed, "ein Pfeiler trägt noch");
+        g.carve(Vec3::new(54.0, 9.0, 46.0), 2.0, 3);
+        assert!(g.objectives[2].destroyed, "{}", g.objectives[2].progress());
+
+        g.carve(Vec3::new(62.0, 8.5, 62.6), 2.5, 4);
+        assert!(g.objectives[1].destroyed);
+        assert!(g.finished.is_none(), "Bunker steht noch");
+
+        // Bunker: Krater in Reihe über die Wände, bis er fällt.
+        let mut n = 0;
+        while !g.objectives[3].destroyed && n < 60 {
+            let x = 29.5 + (n % 6) as f32 * 2.0;
+            let z = if n / 6 % 2 == 0 { 62.2 } else { 69.8 };
+            g.carve(Vec3::new(x, 9.0 + (n / 12) as f32 * 1.5, z), 4.0, 10 + n);
+            n += 1;
+        }
+        assert!(
+            g.objectives[3].destroyed,
+            "Bunker nach {n} Kratern bei {}",
+            g.objectives[3].progress()
+        );
+        assert!(g.finished.is_some());
+        assert!(g.notice.as_ref().unwrap().0.starts_with("ALLE ZIELE ZERSTÖRT IN"));
+        let hud = g
+            .extras(&g.view(0.0, 0.0), true, (480, 270), &[[200; 3]; 64])
+            .hud
+            .unwrap();
+        assert!(hud.pixels().filter(|p| p.0[3] > 0).count() > 500, "Zielanzeige fehlt");
     }
 
     /// Die Bauten im Steinbruch (K-17) stehen von selbst und stürzen als ein großer Trümmerkörper ein,

@@ -54,7 +54,7 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 - `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
 - `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
 - Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`, `Rost`. Die Krater-Innenseite entsteht nur durch Sprengen.
-- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`, `Fass(pos)` (K-16). Die Kiste selbst ist ein Rost-Brush, die Entity markiert ihre Unterkante für den Pickup (K-15).
+- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`, `Fass(pos)` (K-16), `Ziel(name, min, max, anteil)` (K-18). Die Kiste selbst ist ein Rost-Brush, die Entity markiert ihre Unterkante für den Pickup (K-15).
 - Luft-Brushes, die aneinandergrenzen, müssen sich überlappen. Stoßen zwei Luft-Formen nur mit den Flächen aneinander (Himmel über einem Abbau, Stollen an einer Wand), ergibt `max(-a, -b)` dort Abstand 0, obwohl beide Seiten Luft sind: Es gibt kein Mesh, aber der Spieler steht auf einer unsichtbaren Fläche. Im Steinbruch ragt deshalb jede Terrasse 1 m in die darüber, ein Test prüft die Stellen.
 - Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
 
@@ -77,7 +77,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-17. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-18. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -99,6 +99,7 @@ Stand K-17. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `debris` | Flood-Fill nach Inseln, Trümmerkörper mit rapier3d, Brocken |
 | `particles` | Billboard-Partikel: Explosion, Rauch, Staub, Funken |
 | `props` | Spielobjekte aus den Entities: Munitionskisten mit Pickup und Respawn, Sprengfässer mit Kettenreaktion |
+| `objectives` | Abrissziele: Voxel im Quader zählen, Schwelle, Zeit und Anzeige im HUD |
 | `audio` | Sound-Ereignisse und räumliche Wiedergabe mit kira |
 | `demo` | Skript für den 30-s-Demo-Lauf und seine Messung |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
@@ -182,6 +183,13 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Wasserturm auf der Sohle bei (62, 8, 62,6): vier Betonbeine (4,6 m), Plattform, Rosttank (Radius 1,9 m) mit Kegeldach, zwei Fässer darunter. Ein 2,5-m-Krater zwischen den Beinen trennt alle vier, 2 540 Voxel stürzen um.
   - Förderbrücke auf der Sohle bei (51, 8, 46): 7,4 m Rostband mit Seitenwänden auf zwei Betonpfeilern. Ein Pfeiler allein trägt noch, erst der zweite Krater bringt das Band (430 Voxel) herunter.
   - Test `game::quarry_structures_collapse_when_their_supports_go` sprengt jeden Bau auf der echten Karte und prüft Körper und Voxelzahl.
+
+  Umsetzung Abrissziele (K-18), Modul `objectives`:
+
+  - Entity `Ziel(name, min, max, anteil)`: ein Quader in Metern. Beim Start zählt das Ziel seine massiven, nicht festen Voxel. Zerstört ist es, wenn der Anteil `anteil` davon fehlt (Standard 0,7).
+  - Neu gezählt wird nach jedem Abtrag, dessen Quader samt Suchrand des Flood-Fills (6 m plus ein Voxel) das Ziel berührt. In diesem Bereich können auch Inseln verschwunden sein, so zählen Krater und Einsturz gleich.
+  - HUD oben rechts: ZIELE x/y und die Zeit (m:ss, steht still, sobald alle Ziele gefallen sind), darunter jedes Ziel mit Fortschritt bis zur Schwelle in Prozent, gefallene Ziele grau. Fällt ein Ziel, kommt 2 s die Meldung NAME ZERSTÖRT, beim letzten 8 s ALLE ZIELE ZERSTÖRT IN m:ss. Der Font hat dafür ein `%`.
+  - Im Steinbruch: Schornstein, Wasserturm, Förderbrücke (je 0,7) und der Bunker mit `anteil` 0,4. Bei 0,7 bräuchte der Bunker im Test 22 Haftladungs-Krater, bei 0,4 sind es 14. Die Munitionskiste neben dem Bunker füllt nach.
 
 ## Assets
 
