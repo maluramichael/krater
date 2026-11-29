@@ -12,6 +12,7 @@
 //! alle Krater in einem Frame zu schneiden. Fehlt der Boden unter einem Fass, fällt es.
 
 use crate::map::Entity;
+use crate::material;
 use crate::mesh::Mesh;
 use crate::world::{Sampler, World};
 use glam::Vec3;
@@ -46,15 +47,21 @@ const MAT_GLOW: u32 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pickup {
-    /// Unterkante der Kiste.
+    /// Mitte der Unterseite der Kiste.
     pub position: Vec3,
     /// Restzeit bis zum Respawn, 0 heißt verfügbar.
     pub respawn: f32,
+    /// Fallgeschwindigkeit (nach unten negativ).
+    pub velocity_y: f32,
 }
 
 impl Pickup {
     pub fn new(position: Vec3) -> Self {
-        Self { position, respawn: 0.0 }
+        Self {
+            position,
+            respawn: 0.0,
+            velocity_y: 0.0,
+        }
     }
 
     pub fn available(&self) -> bool {
@@ -77,6 +84,103 @@ pub fn pickups(entities: &[Entity]) -> Vec<Pickup> {
             _ => None,
         })
         .collect()
+}
+
+/// Kiste: halbe Kantenlängen (Meter), lang entlang X.
+pub const CRATE_HALF: Vec3 = Vec3::new(0.5, 0.3, 0.35);
+/// Kreis, mit dem die Kiste den Spieler wegschiebt (Radius in Metern).
+pub const CRATE_PUSH_RADIUS: f32 = 0.45;
+
+/// Fallen, solange unter `position` Luft ist, in Schritten von höchstens 0,1 m.
+fn settle(position: &mut Vec3, velocity_y: &mut f32, s: &mut Sampler, dt: f32) {
+    if *velocity_y < 0.0 || s.sample(*position) > 0.08 {
+        *velocity_y -= GRAVITY * dt;
+        let dy = *velocity_y * dt;
+        let steps = (dy.abs() / 0.1).ceil().max(1.0) as usize;
+        for _ in 0..steps {
+            let next = *position + Vec3::Y * (dy / steps as f32);
+            if s.sample(next) <= 0.0 {
+                *velocity_y = 0.0;
+                break;
+            }
+            *position = next;
+        }
+    }
+}
+
+/// Kisten herunterzählen und fallen lassen, wenn ihr Boden weggesprengt ist.
+pub fn tick_pickups(pickups: &mut [Pickup], world: &World, dt: f32) {
+    let mut s = Sampler::new(world);
+    for p in pickups {
+        p.respawn = (p.respawn - dt).max(0.0);
+        settle(&mut p.position, &mut p.velocity_y, &mut s, dt);
+    }
+}
+
+/// Munitionskisten aus Metallplatten mit Rostbändern (Texturen der Welt). Leere Kisten stehen mit
+/// offenem Deckel und dunklem Inneren da.
+pub fn crate_mesh(pickups: &[Pickup]) -> Mesh {
+    let mut m = Mesh::default();
+    let (wood, band, lid_col, dark) = (
+        [0.42, 0.28, 0.14],
+        [0.16, 0.15, 0.14],
+        [0.48, 0.33, 0.17],
+        [0.04, 0.035, 0.03],
+    );
+    let h = CRATE_HALF;
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+    for p in pickups {
+        let c = p.position + Vec3::Y * h.y;
+        let start = m.vertices.len();
+        m.push_oriented_box(c, h, axes, wood);
+        textured(&mut m, start, material::METALL);
+        let start = m.vertices.len();
+        for x in [-0.36f32, 0.36] {
+            m.push_oriented_box(c + Vec3::X * x, Vec3::new(0.05, h.y + 0.01, h.z + 0.01), axes, band);
+        }
+        textured(&mut m, start, material::ROST);
+        let lid_start;
+        let top = c + Vec3::Y * h.y;
+        if p.available() {
+            lid_start = m.vertices.len();
+            m.push_oriented_box(
+                top + Vec3::Y * 0.04,
+                Vec3::new(h.x + 0.02, 0.04, h.z + 0.02),
+                axes,
+                lid_col,
+            );
+        } else {
+            // Dunkles Inneres, Deckel um die hintere Kante (-Z) 110 Grad aufgeklappt.
+            m.push_oriented_box(
+                top + Vec3::Y * 0.005,
+                Vec3::new(h.x - 0.05, 0.005, h.z - 0.05),
+                axes,
+                dark,
+            );
+            let a = 110f32.to_radians();
+            let (sa, ca) = a.sin_cos();
+            let up = Vec3::new(0.0, ca, -sa);
+            let fwd = Vec3::new(0.0, sa, ca);
+            let hinge = top - Vec3::Z * (h.z + 0.02);
+            let center = hinge + fwd * (h.z + 0.02) + up * 0.04;
+            lid_start = m.vertices.len();
+            m.push_oriented_box(
+                center,
+                Vec3::new(h.x + 0.02, 0.04, h.z + 0.02),
+                [Vec3::X, up, fwd],
+                lid_col,
+            );
+        }
+        textured(&mut m, lid_start, material::METALL);
+    }
+    m
+}
+
+/// Eckpunkte ab `from` bekommen eine Material-Textur (die Farbe gilt dann nur als Ersatz).
+fn textured(m: &mut Mesh, from: usize, mat: material::Material) {
+    for v in &mut m.vertices[from..] {
+        v.material = mat as u32;
+    }
 }
 
 /// Schwebendes Symbol über jeder verfügbaren Kiste: drei leuchtende Patronen, die sich drehen und
@@ -178,20 +282,7 @@ pub fn tick_barrels(barrels: &mut Vec<Barrel>, world: &World, dt: f32) -> Vec<Ve
         if let Some(f) = &mut b.fuse {
             *f -= dt;
         }
-        // Frei, wenn unter der Unterseite Luft ist. Fallen in Schritten von höchstens 0,1 m.
-        if b.velocity_y < 0.0 || s.sample(b.position) > 0.08 {
-            b.velocity_y -= GRAVITY * dt;
-            let dy = b.velocity_y * dt;
-            let steps = (dy.abs() / 0.1).ceil().max(1.0) as usize;
-            for _ in 0..steps {
-                let next = b.position + Vec3::Y * (dy / steps as f32);
-                if s.sample(next) <= 0.0 {
-                    b.velocity_y = 0.0;
-                    break;
-                }
-                b.position = next;
-            }
-        }
+        settle(&mut b.position, &mut b.velocity_y, &mut s, dt);
     }
     barrels.retain(|b| b.position.y > -5.0);
     let mut blasts = Vec::new();
@@ -330,6 +421,33 @@ mod tests {
         }
         assert_eq!(tick_barrels(&mut bs, &w, 0.01).len(), MAX_BLASTS_PER_TICK);
         assert_eq!(bs.len(), 3);
+    }
+
+    #[test]
+    fn crate_falls_when_its_ground_is_gone_and_counts_down() {
+        let w = floor();
+        let mut ps = vec![Pickup::new(Vec3::new(8.0, 5.0, 8.0))];
+        ps[0].respawn = 1.0;
+        for _ in 0..90 {
+            tick_pickups(&mut ps, &w, 1.0 / 60.0);
+        }
+        assert!((ps[0].position.y - 2.0).abs() < 0.15, "{:?}", ps[0].position);
+        assert!(ps[0].available());
+    }
+
+    #[test]
+    fn empty_crate_has_an_open_lid() {
+        let mut ps = vec![Pickup::new(Vec3::ZERO)];
+        let full = crate_mesh(&ps);
+        let top = |m: &Mesh| m.vertices.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+        assert!((top(&full) - (CRATE_HALF.y * 2.0 + 0.08)).abs() < 1e-3);
+        ps[0].respawn = 5.0;
+        let open = crate_mesh(&ps);
+        assert!(
+            top(&open) > CRATE_HALF.y * 2.0 + 0.5,
+            "Deckel steht nicht offen: {}",
+            top(&open)
+        );
     }
 
     #[test]

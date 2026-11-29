@@ -118,10 +118,10 @@ impl Game {
 
     /// Kisten herunterzählen, verfügbare Kisten in Reichweite auffüllen lassen.
     fn pickup_tick(&mut self) {
+        props::tick_pickups(&mut self.pickups, &self.world, TICK);
         let (feet, height) = (self.player.position, self.player.height);
         for i in 0..self.pickups.len() {
             let p = &mut self.pickups[i];
-            p.respawn = (p.respawn - TICK).max(0.0);
             if p.available() && p.reaches(feet, height) && self.weapons.refill() {
                 let at = p.position;
                 p.respawn = RESPAWN_S;
@@ -134,15 +134,23 @@ impl Game {
         }
     }
 
-    /// Fässer sind nicht im SDF: Steckt die Kapsel in einem, schiebt sie waagerecht heraus.
-    // ponytail: kein Draufstehen, Fässer sind nur Hindernisse. Kollision gegen Fässer im Spieler, falls nötig.
-    fn push_out_of_barrels(&mut self) {
+    /// Fässer und Kisten sind nicht im SDF: Steckt die Kapsel in einem, schiebt sie waagerecht heraus.
+    /// Beide zählen als stehender Zylinder (Fuß, Radius, Höhe).
+    // ponytail: kein Draufstehen, Kisten als Kreis statt Box. Kollision im Spieler, falls es stört.
+    fn push_out_of_props(&mut self) {
         let p = &mut self.player;
-        let min_d = props::BARREL_RADIUS + crate::player::RADIUS;
-        for b in &self.barrels {
-            let overlap_y =
-                p.position.y < b.position.y + props::BARREL_HEIGHT && p.position.y + p.height > b.position.y;
-            let mut d = p.position - b.position;
+        let barrels = self
+            .barrels
+            .iter()
+            .map(|b| (b.position, props::BARREL_RADIUS, props::BARREL_HEIGHT));
+        let crates = self
+            .pickups
+            .iter()
+            .map(|c| (c.position, props::CRATE_PUSH_RADIUS, props::CRATE_HALF.y * 2.0));
+        for (foot, radius, height) in barrels.chain(crates) {
+            let min_d = radius + crate::player::RADIUS;
+            let overlap_y = p.position.y < foot.y + height && p.position.y + p.height > foot.y;
+            let mut d = p.position - foot;
             d.y = 0.0;
             let len = d.length();
             if overlap_y && len < min_d {
@@ -241,7 +249,7 @@ impl Game {
                     });
                 }
             }
-            self.push_out_of_barrels();
+            self.push_out_of_props();
             self.pickup_tick();
         }
         let view = match fly_view {
@@ -335,6 +343,7 @@ impl Game {
                 let mut m = self.weapons.world_mesh();
                 m.append(&self.debris.mesh());
                 m.append(&self.weapons.effects.mesh(view));
+                m.append(&props::crate_mesh(&self.pickups));
                 m.append(&props::pickup_mesh(&self.pickups, self.time));
                 m.append(&props::barrel_mesh(&self.barrels, self.time));
                 m

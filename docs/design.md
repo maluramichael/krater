@@ -55,7 +55,7 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 - `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
 - `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
 - Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`, `Rost`. Die Krater-Innenseite entsteht nur durch Sprengen.
-- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`, `Fass(pos)` (K-16), `Ziel(name, min, max, anteil)` (K-18). Die Kiste selbst ist ein Rost-Brush, die Entity markiert ihre Unterkante für den Pickup (K-15).
+- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`, `Fass(pos)` (K-16), `Ziel(name, min, max, anteil)` (K-18). Die Kiste ist seit K-21 ein Modell, `pos` ist die Mitte ihrer Unterseite.
 - Luft-Brushes, die aneinandergrenzen, müssen sich überlappen. Stoßen zwei Luft-Formen nur mit den Flächen aneinander (Himmel über einem Abbau, Stollen an einer Wand), ergibt `max(-a, -b)` dort Abstand 0, obwohl beide Seiten Luft sind: Es gibt kein Mesh, aber der Spieler steht auf einer unsichtbaren Fläche. Im Steinbruch ragt deshalb jede Terrasse 1 m in die darüber, ein Test prüft die Stellen.
 - Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
 
@@ -78,7 +78,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-20. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-21. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -167,6 +167,7 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Wer waagerecht höchstens 1,4 m von der Kistenmitte steht (Höhe zwischen Füßen minus 0,8 m und Kopf), bekommt die Munition aller Waffen bis zum Startwert aufgefüllt. Ist schon alles voll, bleibt die Kiste voll. Danach ist sie 30 s leer.
   - Über einer vollen Kiste schweben drei leuchtende Patronen (Material 100 wie die Partikel), drehen sich und wippen. Beim Aufsammeln: Sound `aufnehmen` (Klacken plus zwei Rechtecktöne im Quintabstand) und 2 s die Meldung MUNITION AUFGEFÜLLT im HUD.
   - Der Pickup hängt an der Stelle, nicht am Brush: Auch eine weggesprengte Kiste füllt noch auf.
+  - Seit K-21 sind die Kisten keine Rost-Brushes mehr (Surface Nets machten aus 1 x 0,7 x 0,7 m einen Klumpen), sondern Modelle im dynamischen Mesh: 1 x 0,6 x 0,7 m mit Textur `metallplatten`, zwei Bänder mit `rost` (Material-ID im Eckpunkt, der Shader nimmt dann die Textur statt der Farbe). Leere Kisten haben den Deckel 110 Grad nach hinten aufgeklappt und ein dunkles Inneres. Kisten fallen wie Fässer, wenn ihr Boden fehlt (gemeinsame Funktion `settle`), und schieben den Spieler als Kreis mit 0,45 m Radius weg. Unzerstörbar.
 
   Umsetzung Sprengfässer (K-16), Modul `props`:
 
