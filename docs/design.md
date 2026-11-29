@@ -77,7 +77,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-16. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-17. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -172,7 +172,16 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Gewehrkugeln und Raketen bleiben an einer Kugel mit 0,5 m Radius um die Fassmitte hängen (`Weapons::blockers`, vom Spiel vor jedem Tick gesetzt). Kugeln kerben dann nichts dahinter, Raketen explodieren am Fass. Haftladungen und Bohrer gehen durch.
   - Fehlt Boden unter dem Fass (trilinearer Abstand an der Unterseite über 0,08 m), fällt es mit 20 m/s² in Schritten von höchstens 0,1 m, bis es aufsetzt. Unter der Karte verschwindet es.
   - Der Spieler wird waagerecht aus Fässern geschoben. Draufstellen geht nicht.
-  - Im Steinbruch stehen zwölf Fässer in fünf Gruppen: in Sichtweite des Spawns auf Terrasse 1, am Nordrand von Terrasse 2, an der Nordwand des Bunkers, unter der westlichen Trägerstütze und im Stollen Ost.
+  - Im Steinbruch stehen zwölf Fässer in fünf Gruppen: in Sichtweite des Spawns auf Terrasse 1, am Nordrand von Terrasse 2, an der Nordwand des Bunkers, unter der westlichen Trägerstütze und im Stollen Ost. Dazu je zwei am Fuß des Schornsteins und unter dem Wasserturm (K-17).
+
+  Umsetzung Einsturzbauten (K-17), nur Karte:
+
+  - Freistehende Bauten aus normalen, nicht festen Brushes. Fällt ihre Stütze weg, findet der Flood-Fill aus K-09 den Rest als Insel ohne Verbindung, und er fällt als ein Trümmerkörper mit konvexer Hülle. Keine vorgebrochenen Teile, das bleibt K-13.
+  - Grenze: Eine Insel muss ganz im Suchbereich liegen (Abtrag plus 6 m), sonst gilt sie als verbunden. Deshalb ist kein Bau höher oder länger als etwa 8 m ab der Stelle, an der er abreißt, und keiner berührt `fest`-Material.
+  - Schornstein auf Terrasse 1 bei (62, 16, 27), vom Spawn aus zu sehen: Betonzylinder 0,8 m Radius und 7 m hoch mit Kragen und Rostkappe, zwei Fässer am Fuß. Ein Krater am Fuß reißt 910 Voxel ab, der Schornstein kippt und bleibt schräg liegen.
+  - Wasserturm auf der Sohle bei (62, 8, 62,6): vier Betonbeine (4,6 m), Plattform, Rosttank (Radius 1,9 m) mit Kegeldach, zwei Fässer darunter. Ein 2,5-m-Krater zwischen den Beinen trennt alle vier, 2 540 Voxel stürzen um.
+  - Förderbrücke auf der Sohle bei (51, 8, 46): 7,4 m Rostband mit Seitenwänden auf zwei Betonpfeilern. Ein Pfeiler allein trägt noch, erst der zweite Krater bringt das Band (430 Voxel) herunter.
+  - Test `game::quarry_structures_collapse_when_their_supports_go` sprengt jeden Bau auf der echten Karte und prüft Körper und Voxelzahl.
 
 ## Assets
 

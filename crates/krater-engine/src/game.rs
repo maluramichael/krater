@@ -429,4 +429,43 @@ mod tests {
             .triangle_count();
         assert!(after > before, "Symbol über der vollen Kiste fehlt");
     }
+
+    fn quarry() -> Game {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/steinbruch.ron");
+        let map = crate::map::Map::load(&path).unwrap();
+        let feet = map.start_camera().position - Vec3::Y * crate::map::EYE_HEIGHT_M;
+        Game::new(crate::bake::bake(&map), Player::new(feet))
+    }
+
+    /// Die Bauten im Steinbruch (K-17) stehen von selbst und stürzen als ein großer Trümmerkörper ein,
+    /// wenn ihre Stützen weg sind. Ohne Fässer, damit nur die gezielten Krater zählen.
+    #[test]
+    fn quarry_structures_collapse_when_their_supports_go() {
+        /// Krater als (Mitte, Grundradius).
+        type Craters = &'static [([f32; 3], f32)];
+        // (Name, Krater nacheinander, mindestens so viele Voxel im Trümmer)
+        let cases: [(&str, Craters, usize); 3] = [
+            ("Schornstein", &[([62.0, 16.6, 27.0], 2.5)], 700),
+            ("Wasserturm", &[([62.0, 8.5, 62.6], 2.5)], 2000),
+            (
+                "Förderbrücke",
+                &[([48.0, 9.0, 46.0], 2.0), ([54.0, 9.0, 46.0], 2.0)],
+                350,
+            ),
+        ];
+        for (name, craters, min_voxels) in cases {
+            let mut g = quarry();
+            let mut fallen = 0;
+            for (i, &(at, r)) in craters.iter().enumerate() {
+                g.carve(Vec3::from(at), r, 77 + i as u32);
+                let c = g.last_collapse.as_ref().unwrap();
+                if i + 1 < craters.len() {
+                    assert_eq!(c.pieces, 0, "{name}: steht nach dem ersten Krater nicht mehr");
+                }
+                fallen += c.voxels;
+            }
+            assert!(!g.debris.is_empty(), "{name}: kein Trümmerkörper");
+            assert!(fallen >= min_voxels, "{name}: nur {fallen} Voxel eingestürzt");
+        }
+    }
 }
