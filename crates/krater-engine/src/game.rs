@@ -527,6 +527,21 @@ mod tests {
         Game::new(crate::bake::bake(&map), Player::new(feet))
     }
 
+    /// Mit Bestzeit zeigt das HUD eine Zeile mehr (K-19).
+    #[test]
+    fn hud_shows_the_best_time_line() {
+        let map = quarry_map();
+        let mut g = quarry().with_entities(&map.entities);
+        let ink = |g: &Game| {
+            let hud = g.extras(&g.view(0.0, 0.0), true, (480, 270), &[[200; 3]; 64]).hud.unwrap();
+            hud.pixels().filter(|p| p.0[3] > 0).count()
+        };
+        let without = ink(&g);
+        g.best = Some(83.4);
+        let with = ink(&g);
+        assert!(with > without + 50, "{without} -> {with}");
+    }
+
     /// Der umstürzende Wasserturm schlägt auf: dumpfer Schlag, Staub und Wackeln (K-20).
     #[test]
     fn falling_tower_hits_the_ground_with_dust_and_sound() {
