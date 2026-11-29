@@ -276,6 +276,22 @@ impl Game {
             self.collapse(&r);
         }
         self.debris.tick(&self.world, TICK);
+        for imp in std::mem::take(&mut self.debris.impacts) {
+            self.impact(imp);
+        }
+    }
+
+    /// Trümmer schlägt auf: Staub, dumpfer Schlag, Wackeln nach Stärke und Abstand.
+    fn impact(&mut self, imp: crate::debris::Impact) {
+        let size = (imp.strength / 6.0).clamp(0.5, 3.0);
+        self.weapons.effects.dust(imp.position, size);
+        self.sounds.push(SoundEvent {
+            sfx: Sfx::Aufprall,
+            position: imp.position,
+        });
+        let d = self.player.eye().distance(imp.position);
+        let reach = 12.0 + size * 8.0;
+        self.shake = (self.shake + (imp.strength * 0.02).min(0.5) * (1.0 - d / reach).max(0.0)).min(1.0);
     }
 
     /// Oben rechts: Zahl der zerstörten Ziele und Zeit, darunter jedes Ziel mit Fortschritt bis zur
@@ -500,6 +516,22 @@ mod tests {
         let map = quarry_map();
         let feet = map.start_camera().position - Vec3::Y * crate::map::EYE_HEIGHT_M;
         Game::new(crate::bake::bake(&map), Player::new(feet))
+    }
+
+    /// Der umstürzende Wasserturm schlägt auf: dumpfer Schlag, Staub und Wackeln (K-20).
+    #[test]
+    fn falling_tower_hits_the_ground_with_dust_and_sound() {
+        let mut g = quarry();
+        g.carve(Vec3::new(62.0, 8.5, 62.6), 2.5, 4);
+        g.take_sounds();
+        g.shake = 0.0;
+        let mut hits = 0;
+        for _ in 0..(3.0 / TICK) as usize {
+            g.tick(&GameInput::default(), None);
+            hits += g.take_sounds().iter().filter(|s| s.sfx == Sfx::Aufprall).count();
+        }
+        assert!((1..=6).contains(&hits), "{hits} Aufpralle");
+        assert!(!g.weapons.effects.is_empty(), "kein Staub");
     }
 
     /// Ziele fallen durch Krater und Einsturz, die Brücke erst mit dem zweiten Pfeiler. Sind alle

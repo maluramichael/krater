@@ -6,7 +6,7 @@ pub const RATE: u32 = 44_100;
 pub const PEAK: f32 = 0.9;
 
 /// Länge in Sekunden je Sound, Name ohne Endung (muss zu `krater_engine::audio::Sfx` passen).
-pub const SOUNDS: [(&str, f32); 8] = [
+pub const SOUNDS: [(&str, f32); 9] = [
     ("schuss", 0.35),
     ("rakete", 0.9),
     ("explosion_gross", 2.6),
@@ -16,6 +16,7 @@ pub const SOUNDS: [(&str, f32); 8] = [
     ("klick", 0.07),
     // Neue Sounds nur hinten anhängen: Die Position salzt den Seed, sonst ändern sich alte Dateien.
     ("aufnehmen", 0.45),
+    ("aufprall", 1.4),
 ];
 
 struct Rng(u32);
@@ -208,6 +209,30 @@ fn aufnehmen(rng: &mut Rng, total: f32) -> Vec<f32> {
         .collect()
 }
 
+/// Aufprall eines Trümmerkörpers: dumpfer Schlag (Sinus 55 auf 28 Hz), dann Geröll, das nachrieselt
+/// (tiefpassgefiltertes Rauschen mit vereinzelten Knacksern, länger als der Schlag).
+fn aufprall(rng: &mut Rng, total: f32) -> Vec<f32> {
+    let (mut thud_lp, mut rubble_lp, mut rubble_hp) = (Lowpass::default(), Lowpass::default(), Lowpass::default());
+    let mut phase = 0.0f32;
+    (0..len(total))
+        .map(|i| {
+            let t = time(i);
+            let n = rng.noise();
+            let freq = 28.0 + 27.0 * (-t / 0.1).exp();
+            phase += std::f32::consts::TAU * freq / RATE as f32;
+            let thud = phase.sin() * env(t, 0.004, 0.18);
+            let body = thud_lp.run(n, 300.0) * 3.0 * env(t, 0.003, 0.12);
+            let rubble = (rubble_lp.run(n, 2500.0) - rubble_hp.run(n, 400.0)) * env(t, 0.05, 0.45) * 0.5;
+            let pebble = if rng.noise() > 0.995 {
+                rng.noise() * env(t, 0.08, 0.5) * 0.8
+            } else {
+                0.0
+            };
+            (thud + body + rubble + pebble) * tail(t, total, 0.25)
+        })
+        .collect()
+}
+
 /// Ein Sound nach Name, `None` für unbekannte Namen.
 pub fn render(name: &str, seed: u32) -> Option<Vec<f32>> {
     let (_, total) = SOUNDS.iter().find(|(n, _)| *n == name)?;
@@ -222,6 +247,7 @@ pub fn render(name: &str, seed: u32) -> Option<Vec<f32>> {
         "schritt" => schritt(&mut rng, *total),
         "klick" => klick(&mut rng, *total),
         "aufnehmen" => aufnehmen(&mut rng, *total),
+        "aufprall" => aufprall(&mut rng, *total),
         _ => return None,
     };
     Some(normalize(s))

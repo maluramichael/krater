@@ -27,6 +27,14 @@ pub const MAX_PIECES: usize = 64;
 const REST_S: f32 = 2.0;
 const FADE_S: f32 = 1.0;
 const GRAVITY: f32 = 20.0;
+/// Ab diesem Verlust gegenüber der jüngsten Spitzengeschwindigkeit (m/s) zählt es als Aufprall.
+const IMPACT_DROP: f32 = 4.0;
+/// So schnell vergisst die Aufprall-Erkennung die Spitzengeschwindigkeit (m/s²).
+const PEAK_DECAY: f32 = 8.0;
+/// Kleinere Körper (Hüllradius in Metern) schlagen leise auf.
+const IMPACT_MIN_RADIUS: f32 = 0.5;
+/// Ein Körper meldet höchstens alle so viele Sekunden einen Aufprall (Hüpfer).
+const IMPACT_COOLDOWN_S: f32 = 0.5;
 
 /// Frei schwebende Insel aus dem SDF, mit den ursprünglichen Voxeln.
 #[derive(Debug, Clone)]
@@ -197,6 +205,18 @@ struct Piece {
     rest: f32,
     fade: Option<f32>,
     age: f32,
+    /// Jüngste Spitzengeschwindigkeit (m/s), fällt langsam ab. Für die Aufprall-Erkennung.
+    speed: f32,
+    /// Sperre nach einem Aufprall (Sekunden).
+    impact_cooldown: f32,
+}
+
+/// Ein Trümmerkörper ist hart aufgeschlagen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Impact {
+    pub position: Vec3,
+    /// Hüllradius mal Geschwindigkeitsverlust (m²/s), Maß für Staub, Ton und Wackeln.
+    pub strength: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -230,6 +250,8 @@ pub struct Debris {
     terrain: HashMap<IVec3, Option<ColliderHandle>>,
     particles: Vec<Particle>,
     rng: u32,
+    /// Aufpralle seit dem letzten Abholen.
+    pub impacts: Vec<Impact>,
 }
 
 impl std::fmt::Debug for Debris {
@@ -253,6 +275,7 @@ impl Default for Debris {
             terrain: HashMap::new(),
             particles: Vec::new(),
             rng: 0x2545_f491,
+            impacts: Vec::new(),
         }
     }
 }
@@ -361,6 +384,8 @@ impl Debris {
             rest: 0.0,
             fade: None,
             age: 0.0,
+            speed: 0.0,
+            impact_cooldown: 0.0,
         });
         // Zu viele: die ältesten schrumpfen weg.
         let mut active = self.pieces.iter().filter(|p| p.fade.is_none()).count();
@@ -442,6 +467,20 @@ impl Debris {
             for (i, p) in self.pieces.iter_mut().enumerate() {
                 let b = &self.physics.bodies[p.body];
                 p.age += dt;
+                // Aufprall: Die Geschwindigkeit bricht gegenüber der jüngsten Spitze stark ein. Die Spitze
+                // fällt langsam ab, weil der Kontakt über mehrere Ticks bremst.
+                let speed = b.linvel().length();
+                p.impact_cooldown = (p.impact_cooldown - dt).max(0.0);
+                p.speed = speed.max(p.speed - PEAK_DECAY * dt);
+                let drop = p.speed - speed;
+                if drop > IMPACT_DROP && p.radius >= IMPACT_MIN_RADIUS && p.impact_cooldown <= 0.0 && p.fade.is_none() {
+                    p.impact_cooldown = IMPACT_COOLDOWN_S;
+                    p.speed = speed;
+                    self.impacts.push(Impact {
+                        position: gv(b.translation()),
+                        strength: p.radius * drop,
+                    });
+                }
                 let still = b.is_sleeping() || (b.linvel().length() < 0.2 && b.angvel().length() < 0.5);
                 p.rest = if still { p.rest + dt } else { 0.0 };
                 if p.fade.is_none() && (p.rest > REST_S || p.age > 30.0 || b.translation().y < -64.0) {
@@ -580,6 +619,15 @@ mod tests {
         let y2 = d.positions().first().map_or(1.0, |p| p.y);
         assert!(y2 > 0.9, "Trümmer fällt durch den Boden: {y2}");
         assert!(!d.mesh().is_empty());
+        // Beim Aufschlagen meldet der Körper einen Aufprall, Hüpfer danach nur mit Sperre.
+        assert!(
+            (1..=4).contains(&d.impacts.len()),
+            "{} Aufpralle: {:?}",
+            d.impacts.len(),
+            d.impacts
+        );
+        let first = d.impacts[0];
+        assert!(first.position.y < 4.0 && first.strength > 2.0, "{first:?}");
     }
 
     #[test]

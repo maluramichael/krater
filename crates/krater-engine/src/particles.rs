@@ -213,6 +213,29 @@ impl Particles {
         }
     }
 
+    /// Große Staubwolke, wo ein Trümmerkörper aufschlägt: flach nach außen, langsam, wächst. `size` ist
+    /// etwa der Hüllradius des Körpers.
+    pub fn dust(&mut self, at: Vec3, size: f32) {
+        let n = (size * 10.0).clamp(6.0, 40.0) as usize;
+        for _ in 0..n {
+            let d = self.random_dir();
+            let flat = Vec3::new(d.x, d.y.abs() * 0.3, d.z);
+            let p = Particle {
+                position: at + flat * (size * 0.5),
+                velocity: flat * (1.5 + size) + Vec3::Y * 0.4,
+                age: 0.0,
+                life: 1.2 + self.random() * 1.0,
+                size: [0.2 * size.max(0.6), 0.7 * size.max(0.6)],
+                color: [[0.38, 0.35, 0.30], [0.40, 0.38, 0.34]],
+                alpha: [0.85, 0.0],
+                gravity: -0.2,
+                drag: 1.8,
+                glow: false,
+            };
+            self.push(p);
+        }
+    }
+
     pub fn tick(&mut self, dt: f32) {
         for p in &mut self.list {
             p.velocity.y -= p.gravity * dt;
