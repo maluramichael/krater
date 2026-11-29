@@ -46,6 +46,7 @@ More options (other maps, headless screenshots with `--shot`, a benchmark): `kra
 | Space | Jump |
 | C or Ctrl | Crouch |
 | Shift | Sprint |
+| R | Restart the map (best time is kept) |
 | F1 | Fly camera (debug) |
 | F2 | Toggle dithering |
 | F3 | Show fps |

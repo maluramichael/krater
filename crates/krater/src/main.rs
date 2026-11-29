@@ -26,6 +26,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
             camera: FlyCamera::default(),
             world: None,
             entities: Vec::new(),
+            name: "test".into(),
         }),
         Scene::Huegel => {
             let t = Instant::now();
@@ -49,6 +50,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
                 camera: terrain::start_camera(),
                 world: Some(Arc::new(world)),
                 entities: Vec::new(),
+                name: "huegel".into(),
             })
         }
         Scene::Map(path) => {
@@ -81,6 +83,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
                 lighting: map.lighting(),
                 camera: map.start_camera(),
                 world: Some(Arc::new(world)),
+                name: map.name.clone(),
                 entities: map.entities,
             })
         }

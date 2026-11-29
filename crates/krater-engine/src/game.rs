@@ -50,6 +50,8 @@ pub struct Game {
     pub objectives: Vec<Objective>,
     /// Spielzeit, zu der das letzte Ziel fiel.
     pub finished: Option<f32>,
+    /// Bestzeit dieser Karte (setzt das Fenster aus `records`), für das HUD.
+    pub best: Option<f32>,
     /// Kurze Meldung im HUD und ihre Restzeit in Sekunden.
     pub notice: Option<(String, f32)>,
     time: f32,
@@ -76,6 +78,7 @@ impl Game {
             barrels: Vec::new(),
             objectives: Vec::new(),
             finished: None,
+            best: None,
             notice: None,
             time: 0.0,
             stride: 0.0,
@@ -285,6 +288,9 @@ impl Game {
         let done = self.objectives.iter().filter(|o| o.destroyed).count();
         let time = objectives::clock(self.finished.unwrap_or(self.time));
         let mut lines = vec![(format!("ZIELE {done}/{}  {time}", self.objectives.len()), text)];
+        if let Some(best) = self.best {
+            lines.push((format!("BESTZEIT {}", objectives::clock(best)), text));
+        }
         for o in &self.objectives {
             if o.destroyed {
                 lines.push((o.name.clone(), dim));

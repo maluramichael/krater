@@ -40,6 +40,8 @@ pub struct Scene {
     pub world: Option<Arc<World>>,
     /// Entities der Karte (Munitionskisten usw.), leer für die Testszenen.
     pub entities: Vec<Entity>,
+    /// Name der Karte oder Szene (Schlüssel für die Bestzeit).
+    pub name: String,
 }
 
 impl Scene {

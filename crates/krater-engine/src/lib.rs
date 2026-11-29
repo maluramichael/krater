@@ -26,6 +26,7 @@ pub mod objectives;
 pub mod particles;
 pub mod player;
 pub mod props;
+pub mod records;
 pub mod render;
 pub mod scene;
 pub mod shot;

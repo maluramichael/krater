@@ -77,7 +77,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-18. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-19. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -100,6 +100,7 @@ Stand K-18. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `particles` | Billboard-Partikel: Explosion, Rauch, Staub, Funken |
 | `props` | Spielobjekte aus den Entities: Munitionskisten mit Pickup und Respawn, Sprengfässer mit Kettenreaktion |
 | `objectives` | Abrissziele: Voxel im Quader zählen, Schwelle, Zeit und Anzeige im HUD |
+| `records` | Bestzeiten pro Karte als Textdatei im Nutzerordner |
 | `audio` | Sound-Ereignisse und räumliche Wiedergabe mit kira |
 | `demo` | Skript für den 30-s-Demo-Lauf und seine Messung |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
@@ -115,7 +116,7 @@ Stand K-18. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `tools/texgen` | Texturgenerator (eigenes Binary): Palette, periodisches Rauschen, Texturen, Übersicht, Nahtprüfung |
 | `crates/krater/src/cli.rs` | Kommandozeile: Spielen oder `--shot` mit Karte oder Szene, `--cam`, `--out` |
 
-Steuerung im Fenster: Linksklick fängt die Maus, danach feuert links und rechts zündet Haftladungen, 1 bis 4 oder Mausrad wählen die Waffe, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, E Krater mit 2 m und Q mit 4 m an der Blickposition, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
+Steuerung im Fenster: Linksklick fängt die Maus, danach feuert links und rechts zündet Haftladungen, 1 bis 4 oder Mausrad wählen die Waffe, WASD laufen, Leertaste springen, C oder Strg ducken, Shift sprinten, F1 Fly-Kamera (dann Leertaste hoch, C runter, Shift schneller), F2 Dithering, R Neustart der Karte, E Krater mit 2 m und Q mit 4 m an der Blickposition, Escape gibt die Maus frei, zweites Escape beendet. Der Fenstertitel zeigt fps, Frame-Zeit und die aktuelle Kamera im `--cam`-Format.
 
 Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `huegel` (Standard) und `test`.
 
@@ -189,6 +190,7 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Entity `Ziel(name, min, max, anteil)`: ein Quader in Metern. Beim Start zählt das Ziel seine massiven, nicht festen Voxel. Zerstört ist es, wenn der Anteil `anteil` davon fehlt (Standard 0,7).
   - Neu gezählt wird nach jedem Abtrag, dessen Quader samt Suchrand des Flood-Fills (6 m plus ein Voxel) das Ziel berührt. In diesem Bereich können auch Inseln verschwunden sein, so zählen Krater und Einsturz gleich.
   - HUD oben rechts: ZIELE x/y und die Zeit (m:ss, steht still, sobald alle Ziele gefallen sind), darunter jedes Ziel mit Fortschritt bis zur Schwelle in Prozent, gefallene Ziele grau. Fällt ein Ziel, kommt 2 s die Meldung NAME ZERSTÖRT, beim letzten 8 s ALLE ZIELE ZERSTÖRT IN m:ss. Der Font hat dafür ein `%`.
+  - Neustart und Bestzeit (K-19, Modul `records`): R lädt die Karte neu (frische Welt aus der gebackenen Szene, alle Meshes neu hochgeladen, Spieler am Spawn), die Bestzeit bleibt. Fällt das letzte Ziel, vergleicht das Fenster die Zeit einmal mit der Bestzeit der Karte und speichert sie, wenn sie schneller ist: Textdatei `bestzeiten.txt` mit `Kartenname<Tab>Sekunden` pro Zeile in `KRATER_DATA`, sonst `%APPDATA%\krater` bzw. `~/.local/share/krater`. Das HUD zeigt BESTZEIT unter der Zielzeile, eine neue Bestzeit meldet es 8 s lang. Demo-Lauf und `--shot` lesen und schreiben keine Bestzeiten.
   - Im Steinbruch: Schornstein, Wasserturm, Förderbrücke (je 0,7) und der Bunker mit `anteil` 0,4. Bei 0,7 bräuchte der Bunker im Test 22 Haftladungs-Krater, bei 0,4 sind es 14. Die Munitionskiste neben dem Bunker füllt nach.
 
 ## Assets

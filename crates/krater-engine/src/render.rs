@@ -510,6 +510,11 @@ impl SceneRenderer {
         );
     }
 
+    /// Alle Chunk-Meshes entfernen (Neustart der Karte).
+    pub fn clear_meshes(&mut self) {
+        self.meshes.clear();
+    }
+
     /// Anzahl hochgeladener Meshes.
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()

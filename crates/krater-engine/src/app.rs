@@ -17,6 +17,7 @@ use crate::demo::{self, Phase};
 use crate::game::{Game, GameInput};
 use crate::gpu::{Gpu, new_instance};
 use crate::player::{EYE_STANDING, FixedStep, Player, PlayerInput};
+use crate::records;
 use crate::render::{Blitter, SceneRenderer, blit_viewport};
 use crate::scene::{REMESH_BUDGET, Scene};
 use crate::weapons::{WeaponInput, WeaponKind};
@@ -123,6 +124,8 @@ struct State {
     demo: Option<DemoRun>,
     /// Demo fertig: Fenster schließen.
     done: bool,
+    /// Zeit dieses Laufs schon mit der Bestzeit verglichen.
+    recorded: bool,
 }
 
 impl State {
@@ -171,6 +174,9 @@ impl State {
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
         // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
         let mut game = scene_data.new_game();
+        if let Some(g) = game.as_mut().filter(|_| options.demo.is_none()) {
+            g.best = records::default_path().and_then(|p| records::best(&p, &scene_data.name));
+        }
         let demo = match (&options.demo, game.as_mut()) {
             (Some(dir), Some(g)) => {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -219,7 +225,57 @@ impl State {
             show_fps: false,
             demo,
             done: false,
+            recorded: false,
         })
+    }
+
+    /// Karte neu laden: frische Welt, Spieler am Spawn, alle Meshes neu. Die Bestzeit bleibt.
+    fn restart(&mut self, scene_data: &Scene, camera: &mut FlyCamera) {
+        if self.demo.is_some() {
+            return;
+        }
+        let best = self.game.as_ref().and_then(|g| g.best);
+        self.scene.clear_meshes();
+        for (key, mesh) in &scene_data.meshes {
+            self.scene.upload(&self.gpu.device, *key, mesh);
+        }
+        self.game = scene_data.new_game();
+        if let Some(g) = self.game.as_mut() {
+            g.best = best;
+            g.notify("NEUSTART");
+        }
+        *camera = scene_data.camera;
+        self.prev_eye = scene_data.spawn_player().eye();
+        self.step = FixedStep::default();
+        self.fire = false;
+        self.pending = WeaponInput::default();
+        self.recorded = false;
+    }
+
+    /// Sind alle Ziele gefallen, die Zeit einmal mit der Bestzeit vergleichen und speichern.
+    fn record_finish(&mut self, map: &str) {
+        if self.recorded || self.demo.is_some() {
+            return;
+        }
+        let Some(game) = self.game.as_mut() else {
+            return;
+        };
+        let Some(time) = game.finished else {
+            return;
+        };
+        self.recorded = true;
+        let Some(path) = records::default_path() else {
+            return;
+        };
+        match records::submit(&path, map, time) {
+            Ok((best, new)) => {
+                game.best = Some(best);
+                if new {
+                    game.notice = Some((format!("NEUE BESTZEIT {}", crate::objectives::clock(best)), 8.0));
+                }
+            }
+            Err(e) => eprintln!("krater: Bestzeit {}: {e}", path.display()),
+        }
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -553,6 +609,9 @@ impl ApplicationHandler for App {
                             let on = !state.scene.dither();
                             state.scene.set_dither(on);
                         }
+                        if code == KeyCode::KeyR && !event.repeat {
+                            state.restart(&self.scene, &mut self.camera);
+                        }
                         if code == KeyCode::F3 && !event.repeat {
                             state.show_fps = !state.show_fps;
                         }
@@ -574,6 +633,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 state.update(&mut self.camera);
+                state.record_finish(&self.scene.name);
                 state.render(&self.camera);
                 if state.done {
                     event_loop.exit();
