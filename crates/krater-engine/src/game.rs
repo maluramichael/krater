@@ -533,7 +533,10 @@ mod tests {
         let map = quarry_map();
         let mut g = quarry().with_entities(&map.entities);
         let ink = |g: &Game| {
-            let hud = g.extras(&g.view(0.0, 0.0), true, (480, 270), &[[200; 3]; 64]).hud.unwrap();
+            let hud = g
+                .extras(&g.view(0.0, 0.0), true, (480, 270), &[[200; 3]; 64])
+                .hud
+                .unwrap();
             hud.pixels().filter(|p| p.0[3] > 0).count()
         };
         let without = ink(&g);
