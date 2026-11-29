@@ -219,6 +219,8 @@ Messung auf beast (RTX 3090, ohne VSync, 480x270 intern, Fenster 1440x810):
 
 Die langen Einzelbilder kommen aus dem Tick (Abtrag, Flood-Fill und neue Trümmer, vier Haftladungen zugleich), nicht vom Remesh, das im Budget von 4 ms bleibt.
 
+Nachmessung mit Fässern, Einsturzbauten und Zielen (K-18, gleiche Bedingungen): Rundgang 0,59 ms im Mittel (längstes 5,2 ms), Raketen 0,73 ms (längstes 26,1 ms), Haftladungen 0,60 ms (28,8 ms), Bohrer 0,58 ms (5,7 ms), Remesh-Spitze 4,3 ms. Die Raketen treffen jetzt Fässer und holen den Wasserturm herunter. Dessen Einsturz (2 500 Voxel als ein Körper mit konvexer Hülle) und die Fasskette machen das längere Einzelbild in der Raketenphase.
+
 ## Demo-Karte
 
 `maps/steinbruch.ron`: ein Steinbruch mit Felswänden, einem Betonbunker, Metallträgern (`fest`), Stollen im Fels, Kisten mit Munition. Etwa 96x32x96 m.
