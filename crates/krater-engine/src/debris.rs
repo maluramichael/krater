@@ -188,6 +188,36 @@ fn remove_island(world: &mut World, island: &Island) {
     }
 }
 
+/// Richtungen für die Stützpunkte der Trümmerhülle.
+const HULL_DIRECTIONS: usize = 96;
+
+/// Die äußersten Punkte in `n` gleichmäßig verteilten Richtungen (Fibonacci-Kugel), ohne Doppelte.
+/// Ihre konvexe Hülle liegt knapp innerhalb der vollen Hülle, kostet aber nur einen Bruchteil: Ein Turm
+/// mit 10 000 Ecken braucht sonst über 2 ms für die Hülle.
+// ponytail: feste Richtungszahl, bei sehr langen Trümmern mit feinen Spitzen ggf. mehr Richtungen.
+fn support_points(points: &[Vec3], n: usize) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = Vec::with_capacity(n);
+    if points.is_empty() {
+        return out;
+    }
+    let golden = std::f32::consts::PI * (3.0 - 5f32.sqrt());
+    for i in 0..n {
+        let y = 1.0 - 2.0 * (i as f32 + 0.5) / n as f32;
+        let r = (1.0 - y * y).sqrt();
+        let a = golden * i as f32;
+        let d = Vec3::new(a.cos() * r, y, a.sin() * r);
+        let best = points
+            .iter()
+            .copied()
+            .max_by(|a, b| a.dot(d).total_cmp(&b.dot(d)))
+            .expect("nicht leer");
+        if !out.contains(&best) {
+            out.push(best);
+        }
+    }
+    out
+}
+
 fn rv(v: Vec3) -> rapier3d::math::Vector {
     rapier3d::math::Vector::new(v.x, v.y, v.z)
 }
@@ -233,6 +263,8 @@ struct Particle {
 #[derive(Debug, Clone, Default)]
 pub struct CollapseReport {
     pub flood: Duration,
+    /// Trümmerkörper anlegen: Inselmesh, konvexe Hülle, Einfügen in die Physik.
+    pub spawn: Duration,
     pub visited: usize,
     /// Neue Trümmerkörper.
     pub pieces: usize,
@@ -328,7 +360,9 @@ impl Debris {
                 let (v, vox) = island.voxels[0];
                 self.burst(voxel_position(v), vox.material, island.voxels.len() * 2, 2.0, Vec3::Y);
             } else {
+                let t = Instant::now();
                 self.spawn(world, island);
+                report.spawn += t.elapsed();
                 report.pieces += 1;
             }
             remove_island(world, island);
@@ -366,8 +400,9 @@ impl Debris {
             let p = Vec3::from(v.position) - center;
             v.position = p.to_array();
             radius = radius.max(p.length());
-            points.push(rv(p));
+            points.push(p);
         }
+        let points: Vec<_> = support_points(&points, HULL_DIRECTIONS).into_iter().map(rv).collect();
         let collider = ColliderBuilder::convex_hull(&points)
             .unwrap_or_else(|| ColliderBuilder::ball(radius.max(VOXEL_SIZE)))
             .friction(0.8)
@@ -587,6 +622,29 @@ mod tests {
         assert!(w.get((Vec3::new(9.5, 5.5, 12.0) / VOXEL_SIZE).as_ivec3()).solid());
         assert!(w.get((Vec3::new(14.5, 5.5, 12.0) / VOXEL_SIZE).as_ivec3()).solid());
         println!("Flood-Fill Brücke: {} Voxel in {:?}", rep.visited, rep.flood);
+    }
+
+    /// Stützpunkte eines Quaders samt Innenpunkten: genau die acht Ecken, nichts von innen.
+    #[test]
+    fn support_points_of_a_box_are_its_corners() {
+        let mut pts = Vec::new();
+        for x in 0..5 {
+            for y in 0..5 {
+                for z in 0..5 {
+                    pts.push(Vec3::new(
+                        x as f32 * 0.5 - 1.0,
+                        y as f32 * 1.0 - 2.0,
+                        z as f32 * 0.25 - 0.5,
+                    ));
+                }
+            }
+        }
+        let s = support_points(&pts, HULL_DIRECTIONS);
+        assert_eq!(s.len(), 8, "{s:?}");
+        for p in s {
+            assert!(p.x.abs() == 1.0 && p.y.abs() == 2.0 && p.z.abs() == 0.5, "{p}");
+        }
+        assert!(support_points(&[], 8).is_empty());
     }
 
     #[test]

@@ -177,7 +177,7 @@ fn run(cmd: Command) -> Result<(), String> {
                     let r = game.carve(glam::Vec3::from(*center), *radius, i as u32 + 1);
                     let c = game.last_collapse.as_ref().expect("carve setzt den Einsturz");
                     println!(
-                        "krater: Krater {} bei {:?}, Radius {:.2} m, {} Voxel weg, Abtrag {:.1} ms, Flood-Fill {} Voxel in {:.2} ms, {} Trümmer mit {} Voxeln",
+                        "krater: Krater {} bei {:?}, Radius {:.2} m, {} Voxel weg, Abtrag {:.1} ms, Flood-Fill {} Voxel in {:.2} ms, {} Trümmer mit {} Voxeln in {:.2} ms",
                         i + 1,
                         center,
                         r.radius,
@@ -186,28 +186,36 @@ fn run(cmd: Command) -> Result<(), String> {
                         c.visited,
                         c.flood.as_secs_f64() * 1000.0,
                         c.pieces,
-                        c.voxels
+                        c.voxels,
+                        c.spawn.as_secs_f64() * 1000.0
                     );
                 }
                 let ticks = |s: f32| (s / TICK).round() as usize;
+                // Längster Tick (Abtrag, Einsturz, Physik) für die Messung von Bildspitzen.
+                let mut longest = std::time::Duration::ZERO;
+                let mut timed = |g: &mut krater_engine::game::Game, i: GameInput| {
+                    let t = std::time::Instant::now();
+                    g.tick(&i, None);
+                    longest = longest.max(t.elapsed());
+                };
                 let (idle, walk) = sim.unwrap_or((0.0, 0.0));
                 for _ in 0..ticks(idle) {
-                    game.tick(&input(0.0, false, false), None);
+                    timed(&mut game, input(0.0, false, false));
                 }
                 for _ in 0..ticks(walk) {
-                    game.tick(&input(1.0, false, false), None);
+                    timed(&mut game, input(1.0, false, false));
                 }
                 for _ in 0..ticks(fire) {
-                    game.tick(&input(0.0, true, false), None);
+                    timed(&mut game, input(0.0, true, false));
                 }
                 for _ in 0..ticks(wait) {
-                    game.tick(&input(0.0, false, false), None);
+                    timed(&mut game, input(0.0, false, false));
                 }
                 if detonate {
-                    game.tick(&input(0.0, false, true), None);
+                    timed(&mut game, input(0.0, false, true));
                     // Kurz nach der Zündung: Blitz und Funken noch sichtbar.
                     for _ in 0..3 {
-                        game.tick(&input(0.0, false, false), None);
+                        timed(&mut game, input(0.0, false, false));
                     }
                 }
                 let t = std::time::Instant::now();
@@ -221,7 +229,7 @@ fn run(cmd: Command) -> Result<(), String> {
                 let p = &game.player;
                 println!(
                     "krater: Spieler nach {idle} s + {walk} s, {fire} s Feuer{}: Füße {:.2},{:.2},{:.2}, Boden {}, v {:.2} m/s, \
-                     Munition {:?}, Trümmer {}, Remesh {chunks} Chunks in {:.1} ms",
+                     Munition {:?}, Trümmer {}, Remesh {chunks} Chunks in {:.1} ms, längster Tick {:.1} ms",
                     if detonate { ", gezündet" } else { "" },
                     p.position.x,
                     p.position.y,
@@ -230,7 +238,8 @@ fn run(cmd: Command) -> Result<(), String> {
                     p.velocity.length(),
                     game.weapons.ammo,
                     game.debris.len(),
-                    t.elapsed().as_secs_f64() * 1000.0
+                    t.elapsed().as_secs_f64() * 1000.0,
+                    longest.as_secs_f64() * 1000.0
                 );
                 extras = game.extras(&camera, weapon.is_some(), (res.width, res.height), &assets.palette);
             }
