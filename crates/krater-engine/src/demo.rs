@@ -181,7 +181,7 @@ mod tests {
             crate::map::Map::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/steinbruch.ron")).unwrap();
         let cam = map.start_camera();
         let feet = cam.position - glam::Vec3::Y * crate::map::EYE_HEIGHT_M;
-        let mut g = Game::new(crate::bake::bake(&map), crate::player::Player::new(feet));
+        let mut g = Game::new(crate::bake::bake(&map), crate::player::Player::new(feet)).with_entities(&map.entities);
         prepare(&mut g);
         let mut carves = [0usize; 4];
         let ticks = (DEMO_SECONDS / TICK) as usize;

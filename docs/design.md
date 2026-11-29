@@ -54,7 +54,7 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 - `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
 - `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
 - Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`, `Rost`. Die Krater-Innenseite entsteht nur durch Sprengen.
-- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Kisten werden geladen, aber noch nicht dargestellt.
+- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Die Kiste selbst ist ein Rost-Brush, die Entity markiert ihre Unterkante für den Pickup (K-15).
 - Luft-Brushes, die aneinandergrenzen, müssen sich überlappen. Stoßen zwei Luft-Formen nur mit den Flächen aneinander (Himmel über einem Abbau, Stollen an einer Wand), ergibt `max(-a, -b)` dort Abstand 0, obwohl beide Seiten Luft sind: Es gibt kein Mesh, aber der Spieler steht auf einer unsichtbaren Fläche. Im Steinbruch ragt deshalb jede Terrasse 1 m in die darüber, ein Test prüft die Stellen.
 - Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
 
@@ -77,7 +77,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-12. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-15. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -98,6 +98,7 @@ Stand K-12. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `game` | Spielzustand pro Tick: Welt, Spieler, Waffen, Trümmer, Remesh |
 | `debris` | Flood-Fill nach Inseln, Trümmerkörper mit rapier3d, Brocken |
 | `particles` | Billboard-Partikel: Explosion, Rauch, Staub, Funken |
+| `props` | Spielobjekte aus den Entities: Munitionskisten mit Pickup, Respawn und Symbol |
 | `audio` | Sound-Ereignisse und räumliche Wiedergabe mit kira |
 | `demo` | Skript für den 30-s-Demo-Lauf und seine Messung |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
@@ -156,6 +157,13 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Mündungsfeuer: achtzackiger Stern an der Laufspitze im Viewmodel-Pass (0,05 s Gewehr, 0,08 s Rakete) plus kurzes Punktlicht.
   - Kamera-Wackeln: Trauma 0 bis 1, Explosionen addieren Radius mal 0,3 abnehmend bis zum zehnfachen Radius, klingt mit 1,2 pro Sekunde ab. Gier und Neigung zittern mit Trauma² mal 3 Grad.
   - Ton: `Game` sammelt Sound-Ereignisse (Schuss, Rakete, Explosion groß ab 2,5 m Radius, sonst klein, Schritt alle 1,9 m auf dem Boden, Klicken bei Waffenwechsel, Wurf und leerem Magazin). Das Fenster spielt sie mit kira 0.12 je auf einer eigenen räumlichen Spur ab (Abstand 2 m voll, Reichweite 15 bis 120 m je Sound), die Ohren sitzen an der Kamera. Der Bohrer läuft als Schleife, solange gebohrt wird. Ohne Audiogerät bleibt das Spiel stumm.
+
+  Umsetzung Munitionskisten (K-15), Modul `props`:
+
+  - Die Kiste ist ein Rost-Brush im SDF, die Entity `Munitionskiste(pos)` markiert ihre Unterkante. `Scene::new_game` gibt die Entities der Karte über `Game::with_entities` ans Spiel weiter.
+  - Wer waagerecht höchstens 1,4 m von der Kistenmitte steht (Höhe zwischen Füßen minus 0,8 m und Kopf), bekommt die Munition aller Waffen bis zum Startwert aufgefüllt. Ist schon alles voll, bleibt die Kiste voll. Danach ist sie 30 s leer.
+  - Über einer vollen Kiste schweben drei leuchtende Patronen (Material 100 wie die Partikel), drehen sich und wippen. Beim Aufsammeln: Sound `aufnehmen` (Klacken plus zwei Rechtecktöne im Quintabstand) und 2 s die Meldung MUNITION AUFGEFÜLLT im HUD.
+  - Der Pickup hängt an der Stelle, nicht am Brush: Auch eine weggesprengte Kiste füllt noch auf.
 
 ## Assets
 

@@ -177,6 +177,19 @@ impl Weapons {
         self.ammo[kind.index()]
     }
 
+    /// Munition aller Waffen bis zum Startwert auffüllen. `false`, wenn schon alles voll war.
+    pub fn refill(&mut self) -> bool {
+        let mut changed = false;
+        for k in WeaponKind::ALL {
+            let full = k.start_ammo();
+            if self.ammo[k.index()] < full {
+                self.ammo[k.index()] = full;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Xorshift, deterministisch, Werte in [0, 1).
     fn random(&mut self) -> f32 {
         let mut x = self.rng;

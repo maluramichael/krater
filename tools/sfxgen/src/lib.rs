@@ -6,7 +6,7 @@ pub const RATE: u32 = 44_100;
 pub const PEAK: f32 = 0.9;
 
 /// Länge in Sekunden je Sound, Name ohne Endung (muss zu `krater_engine::audio::Sfx` passen).
-pub const SOUNDS: [(&str, f32); 7] = [
+pub const SOUNDS: [(&str, f32); 8] = [
     ("schuss", 0.35),
     ("rakete", 0.9),
     ("explosion_gross", 2.6),
@@ -14,6 +14,8 @@ pub const SOUNDS: [(&str, f32); 7] = [
     ("bohrer", 1.0),
     ("schritt", 0.2),
     ("klick", 0.07),
+    // Neue Sounds nur hinten anhängen: Die Position salzt den Seed, sonst ändern sich alte Dateien.
+    ("aufnehmen", 0.45),
 ];
 
 struct Rng(u32);
@@ -181,6 +183,31 @@ fn klick(rng: &mut Rng, total: f32) -> Vec<f32> {
         .collect()
 }
 
+/// Aufsammeln: metallisches Klacken der Kiste, dann zwei aufsteigende Rechtecktöne (Quinte), weich gefiltert.
+fn aufnehmen(rng: &mut Rng, total: f32) -> Vec<f32> {
+    let mut soft = Lowpass::default();
+    (0..len(total))
+        .map(|i| {
+            let t = time(i);
+            let clack = rng.noise() * env(t, 0.0005, 0.012) * 0.6;
+            let square = |hz: f32, t: f32| if (hz * t).fract() < 0.5 { 1.0 } else { -1.0 };
+            let first = if t < 0.12 {
+                square(660.0, t) * env(t, 0.003, 0.08)
+            } else {
+                0.0
+            };
+            let t2 = (t - 0.1).max(0.0);
+            let second = if t >= 0.1 {
+                square(990.0, t2) * env(t2, 0.003, 0.14)
+            } else {
+                0.0
+            };
+            let tone = soft.run((first + second) * 0.5, 3500.0);
+            (clack + tone) * tail(t, total, 0.05)
+        })
+        .collect()
+}
+
 /// Ein Sound nach Name, `None` für unbekannte Namen.
 pub fn render(name: &str, seed: u32) -> Option<Vec<f32>> {
     let (_, total) = SOUNDS.iter().find(|(n, _)| *n == name)?;
@@ -194,6 +221,7 @@ pub fn render(name: &str, seed: u32) -> Option<Vec<f32>> {
         "bohrer" => bohrer(&mut rng, *total),
         "schritt" => schritt(&mut rng, *total),
         "klick" => klick(&mut rng, *total),
+        "aufnehmen" => aufnehmen(&mut rng, *total),
         _ => return None,
     };
     Some(normalize(s))

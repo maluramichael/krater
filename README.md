@@ -7,7 +7,7 @@
 
 **A small retro first-person shooter demo where every explosion leaves a hole in the world.**
 
-Rockets blow craters into the rock, sticky charges open tunnels, the drill eats through walls. Whatever loses its support breaks off and tumbles down as debris. There are no enemies, no story and no menus: you walk around a quarry and take it apart. The engine is written from scratch in Rust on top of wgpu.
+Rockets blow craters into the rock, sticky charges open tunnels, the drill eats through walls. Whatever loses its support breaks off and tumbles down as debris. There are no enemies, no story and no menus: you walk around a quarry and take it apart. Ammo crates refill your weapons. The engine is written from scratch in Rust on top of wgpu.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 

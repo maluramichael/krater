@@ -5,7 +5,7 @@ use glam::IVec3;
 use krater_engine::assets::{RenderAssets, assets_dir};
 use krater_engine::camera::FlyCamera;
 use krater_engine::config::RenderResolution;
-use krater_engine::game::{Game, GameInput};
+use krater_engine::game::GameInput;
 use krater_engine::lighting::Lighting;
 use krater_engine::map::Map;
 use krater_engine::player::{PlayerInput, TICK};
@@ -25,6 +25,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
             lighting: Lighting::outdoor(),
             camera: FlyCamera::default(),
             world: None,
+            entities: Vec::new(),
         }),
         Scene::Huegel => {
             let t = Instant::now();
@@ -47,6 +48,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
                 lighting: Lighting::outdoor(),
                 camera: terrain::start_camera(),
                 world: Some(Arc::new(world)),
+                entities: Vec::new(),
             })
         }
         Scene::Map(path) => {
@@ -79,6 +81,7 @@ fn load_scene(scene: &Scene) -> Result<SceneData, String> {
                 lighting: map.lighting(),
                 camera: map.start_camera(),
                 world: Some(Arc::new(world)),
+                entities: map.entities,
             })
         }
     }
@@ -147,11 +150,9 @@ fn run(cmd: Command) -> Result<(), String> {
             let assets = RenderAssets::load(&assets_dir())?;
             let mut extras = FrameExtras::default();
             if game_mode {
-                let world = data
-                    .world
-                    .clone()
+                let mut game = data
+                    .new_game()
                     .ok_or("--sim, --walk, --waffe und --feuer brauchen eine Szene mit Welt (Karte oder huegel)")?;
-                let mut game = Game::new((*world).clone(), data.spawn_player());
                 let (yaw, pitch) = (camera.yaw, camera.pitch);
                 let select = weapon.map(|n| WeaponKind::ALL[n as usize - 1]);
                 let input = |forward: f32, fire: bool, detonate: bool| GameInput {

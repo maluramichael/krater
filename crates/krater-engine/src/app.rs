@@ -169,9 +169,8 @@ impl State {
         scene.set_lighting(scene_data.lighting.clone());
         scene.set_dither(options.dither);
         let blitter = Blitter::new(&gpu.device, format, scene.color_view());
-        let player = scene_data.spawn_player();
         // Die Welt gehört ab hier dem Fenster (veränderbar für Krater); geteilt wird sie sonst nicht.
-        let mut game = scene_data.world.as_ref().map(|w| Game::new((**w).clone(), player));
+        let mut game = scene_data.new_game();
         let demo = match (&options.demo, game.as_mut()) {
             (Some(dir), Some(g)) => {
                 std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -210,7 +209,7 @@ impl State {
             palette: assets.palette,
             fire: false,
             pending: WeaponInput::default(),
-            prev_eye: player.eye(),
+            prev_eye: scene_data.spawn_player().eye(),
             step: FixedStep::default(),
             fly: scene_data.world.is_none(),
             last_frame: now,

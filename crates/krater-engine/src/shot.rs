@@ -272,6 +272,7 @@ mod tests {
             lighting,
             camera: map.start_camera(),
             world: None,
+            entities: Vec::new(),
         };
         let pal: HashSet<[u8; 3]> = assets.palette.iter().copied().collect();
         let res = RenderResolution { width: 160, height: 90 };

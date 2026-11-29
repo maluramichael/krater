@@ -18,10 +18,11 @@ pub enum Sfx {
     Bohrer,
     Schritt,
     Klick,
+    Aufnehmen,
 }
 
 impl Sfx {
-    pub const ALL: [Sfx; 7] = [
+    pub const ALL: [Sfx; 8] = [
         Sfx::Schuss,
         Sfx::Rakete,
         Sfx::ExplosionGross,
@@ -29,6 +30,7 @@ impl Sfx {
         Sfx::Bohrer,
         Sfx::Schritt,
         Sfx::Klick,
+        Sfx::Aufnehmen,
     ];
 
     pub fn file(self) -> &'static str {
@@ -40,6 +42,7 @@ impl Sfx {
             Sfx::Bohrer => "bohrer.wav",
             Sfx::Schritt => "schritt.wav",
             Sfx::Klick => "klick.wav",
+            Sfx::Aufnehmen => "aufnehmen.wav",
         }
     }
 
@@ -49,7 +52,7 @@ impl Sfx {
             Sfx::ExplosionGross => 120.0,
             Sfx::ExplosionKlein | Sfx::Rakete | Sfx::Schuss => 80.0,
             Sfx::Bohrer => 30.0,
-            Sfx::Schritt | Sfx::Klick => 15.0,
+            Sfx::Schritt | Sfx::Klick | Sfx::Aufnehmen => 15.0,
         }
     }
 }

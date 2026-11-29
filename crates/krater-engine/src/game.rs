@@ -5,7 +5,10 @@ use crate::audio::{Sfx, SoundEvent};
 use crate::camera::FlyCamera;
 use crate::crater::RemeshQueue;
 use crate::debris::{CollapseReport, Debris};
+use crate::font;
+use crate::map::Entity;
 use crate::player::{Player, PlayerInput, TICK};
+use crate::props::{Pickup, RESPAWN_S};
 use crate::render::FrameExtras;
 use crate::weapons::{WeaponInput, Weapons};
 use crate::world::{Sampler, World};
@@ -38,9 +41,16 @@ pub struct Game {
     pub sounds: Vec<SoundEvent>,
     /// Trauma für das Kamera-Wackeln, 0 bis 1, klingt ab.
     pub shake: f32,
+    /// Munitionskisten aus der Karte.
+    pub pickups: Vec<Pickup>,
+    /// Kurze Meldung im HUD und ihre Restzeit in Sekunden.
+    pub notice: Option<(String, f32)>,
     time: f32,
     stride: f32,
 }
+
+/// So lange steht eine Meldung im HUD (Sekunden).
+const NOTICE_S: f32 = 2.0;
 
 impl Game {
     pub fn new(world: World, player: Player) -> Self {
@@ -53,8 +63,39 @@ impl Game {
             last_collapse: None,
             sounds: Vec::new(),
             shake: 0.0,
+            pickups: Vec::new(),
+            notice: None,
             time: 0.0,
             stride: 0.0,
+        }
+    }
+
+    /// Übernimmt die spielrelevanten Entities einer Karte (Munitionskisten).
+    pub fn with_entities(mut self, entities: &[Entity]) -> Self {
+        self.pickups = crate::props::pickups(entities);
+        self
+    }
+
+    /// Meldung ins HUD.
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), NOTICE_S));
+    }
+
+    /// Kisten herunterzählen, verfügbare Kisten in Reichweite auffüllen lassen.
+    fn pickup_tick(&mut self) {
+        let (feet, height) = (self.player.position, self.player.height);
+        for i in 0..self.pickups.len() {
+            let p = &mut self.pickups[i];
+            p.respawn = (p.respawn - TICK).max(0.0);
+            if p.available() && p.reaches(feet, height) && self.weapons.refill() {
+                let at = p.position;
+                p.respawn = RESPAWN_S;
+                self.sounds.push(SoundEvent {
+                    sfx: Sfx::Aufnehmen,
+                    position: at,
+                });
+                self.notify("MUNITION AUFGEFÜLLT");
+            }
         }
     }
 
@@ -122,6 +163,12 @@ impl Game {
     pub fn tick(&mut self, input: &GameInput, fly_view: Option<&FlyCamera>) {
         self.time += TICK;
         self.shake = (self.shake - TICK * 1.2).max(0.0);
+        if let Some((_, t)) = &mut self.notice {
+            *t -= TICK;
+            if *t <= 0.0 {
+                self.notice = None;
+            }
+        }
         if fly_view.is_none() {
             self.player.tick(&self.world, &input.player, TICK);
             let v = self.player.velocity;
@@ -135,6 +182,7 @@ impl Game {
                     });
                 }
             }
+            self.pickup_tick();
         }
         let view = match fly_view {
             Some(v) => *v,
@@ -163,6 +211,7 @@ impl Game {
                 let mut m = self.weapons.world_mesh();
                 m.append(&self.debris.mesh());
                 m.append(&self.weapons.effects.mesh(view));
+                m.append(&crate::props::pickup_mesh(&self.pickups, self.time));
                 m
             },
             overlay: if show_weapon {
@@ -170,7 +219,15 @@ impl Game {
             } else {
                 Default::default()
             },
-            hud: show_weapon.then(|| self.weapons.hud(size.0, size.1, palette)),
+            hud: show_weapon.then(|| {
+                let mut img = self.weapons.hud(size.0, size.1, palette);
+                if let Some((text, _)) = &self.notice {
+                    let x = (size.0 as i32 - font::text_width(text) as i32) / 2;
+                    let y = size.1 as i32 * 2 / 3;
+                    font::draw_text(&mut img, x, y, text, palette[3 * 8 + 7], palette[6 * 8]);
+                }
+                img
+            }),
             lights: self.weapons.lights(),
         }
     }
@@ -206,5 +263,50 @@ mod tests {
         let extras = g.extras(&view, true, (480, 270), &[[255; 3]; 64]);
         assert!(!extras.overlay.is_empty());
         assert!(extras.hud.is_some());
+    }
+
+    /// Kiste füllt nur auf, wenn etwas fehlt, ist danach 30 s leer und füllt dann wieder auf.
+    #[test]
+    fn crate_refills_ammo_and_respawns() {
+        let mut w = World::new();
+        w.fill_sdf(glam::IVec3::new(0, 0, 0), glam::IVec3::new(2, 1, 2), |p| (p.y - 2.0, 1));
+        let crate_at = [8.9, 2.0, 8.0];
+        let mut g = Game::new(w, Player::new(Vec3::new(8.0, 2.0, 8.0)))
+            .with_entities(&[Entity::Munitionskiste { pos: crate_at }]);
+        let idle = GameInput::default();
+        // Volle Munition: Kiste bleibt voll.
+        g.tick(&idle, None);
+        assert!(g.pickups[0].available());
+
+        g.weapons.ammo[WeaponKind::Raketenwerfer.index()] = 1;
+        g.tick(&idle, None);
+        assert_eq!(g.weapons.ammo(WeaponKind::Raketenwerfer), 12);
+        assert!(!g.pickups[0].available());
+        assert!(g.notice.is_some());
+        assert!(g.take_sounds().iter().any(|s| s.sfx == Sfx::Aufnehmen));
+        let view = g.view(0.0, 0.0);
+        let before = g
+            .extras(&view, false, (480, 270), &[[255; 3]; 64])
+            .dynamic
+            .triangle_count();
+
+        // Leer: nichts zu holen, bis der Respawn um ist.
+        g.weapons.ammo[WeaponKind::Raketenwerfer.index()] = 1;
+        for _ in 0..((RESPAWN_S - 1.0) / TICK) as usize {
+            g.tick(&idle, None);
+        }
+        assert_eq!(g.weapons.ammo(WeaponKind::Raketenwerfer), 1);
+        assert!(g.notice.is_none(), "Meldung läuft nach zwei Sekunden ab");
+        for _ in 0..(2.0 / TICK) as usize {
+            g.tick(&idle, None);
+        }
+        assert_eq!(g.weapons.ammo(WeaponKind::Raketenwerfer), 12);
+        // Nach dem Respawn kommt das Symbol zurück, sobald die Kiste wieder voll ist.
+        g.pickups[0].respawn = 0.0;
+        let after = g
+            .extras(&view, false, (480, 270), &[[255; 3]; 64])
+            .dynamic
+            .triangle_count();
+        assert!(after > before, "Symbol über der vollen Kiste fehlt");
     }
 }

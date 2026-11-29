@@ -4,7 +4,9 @@
 
 use crate::camera::FlyCamera;
 use crate::crater::{CarveResult, RemeshQueue};
+use crate::game::Game;
 use crate::lighting::Lighting;
+use crate::map::Entity;
 use crate::mesh::ChunkMeshes;
 use crate::player::{EYE_STANDING, Player, PlayerInput, TICK};
 use crate::world::World;
@@ -36,9 +38,17 @@ pub struct Scene {
     pub camera: FlyCamera,
     /// Welt für Kollision. Ohne Welt (Würfelgitter `test`) gibt es nur die Fly-Kamera.
     pub world: Option<Arc<World>>,
+    /// Entities der Karte (Munitionskisten usw.), leer für die Testszenen.
+    pub entities: Vec<Entity>,
 }
 
 impl Scene {
+    /// Spiel auf einer Kopie der Welt, Spieler am Spawn, mit den Entities der Karte. `None` ohne Welt.
+    pub fn new_game(&self) -> Option<Game> {
+        let world = self.world.as_ref()?;
+        Some(Game::new((**world).clone(), self.spawn_player()).with_entities(&self.entities))
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(|(_, m)| m.triangle_count()).sum()
     }
