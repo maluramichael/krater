@@ -23,6 +23,8 @@ pub const ROCKET_CRATER_M: f32 = 2.0;
 pub const ROCKET_PUSH: f32 = 12.0;
 pub const CHARGE_CRATER_M: f32 = 4.0;
 pub const CHARGE_PUSH: f32 = 16.0;
+/// Abstand zwischen den Haftladungen beim Fernzünden (Sekunden).
+pub const CHARGE_RIPPLE_S: f32 = 0.06;
 pub const CHARGE_THROW: f32 = 12.0;
 pub const MAX_CHARGES: usize = 10;
 pub const RIFLE_NICK_M: f32 = 0.3;
@@ -108,6 +110,8 @@ pub struct Charge {
     pub position: Vec3,
     pub velocity: Vec3,
     pub stuck: bool,
+    /// Restzeit nach dem Fernzünden, `None` solange nicht gezündet.
+    pub fuse: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -342,6 +346,7 @@ impl Weapons {
                             position: eye + fwd * 0.4,
                             velocity: fwd * CHARGE_THROW + Vec3::Y * 2.5 + player.velocity * 0.5,
                             stuck: false,
+                            fuse: None,
                         });
                     }
                 }
@@ -365,10 +370,26 @@ impl Weapons {
             self.drilling = true;
         }
 
+        // Fernzünden: Die Ladungen gehen in der Reihenfolge des Werfens im Abstand von CHARGE_RIPPLE_S
+        // hoch, die erste sofort. Das verteilt die Krater auf mehrere Ticks (K-25).
         if input.detonate {
-            let charges = std::mem::take(&mut self.charges);
-            for c in charges {
+            let mut k = 0.0;
+            for c in self.charges.iter_mut().filter(|c| c.fuse.is_none()) {
+                c.fuse = Some(k * CHARGE_RIPPLE_S);
+                k += 1.0;
+            }
+        }
+        let mut i = 0;
+        while i < self.charges.len() {
+            let due = self.charges[i].fuse.is_some_and(|f| f <= 0.0);
+            if due {
+                let c = self.charges.remove(i);
                 out.push(self.explode(world, player, c.position, CHARGE_CRATER_M, CHARGE_PUSH));
+            } else {
+                if let Some(f) = &mut self.charges[i].fuse {
+                    *f -= dt;
+                }
+                i += 1;
             }
         }
 
@@ -766,6 +787,44 @@ mod tests {
         assert!(sim.weapons.charges.is_empty());
         assert_eq!(sim.carves.len(), 1);
         assert!(sim.carves[0].radius > 3.9);
+    }
+
+    /// Drei Haftladungen gehen nach dem Fernzünden nacheinander hoch, die erste sofort (K-25).
+    #[test]
+    fn remote_detonation_ripples_over_several_ticks() {
+        let mut sim = Sim::new(Vec3::new(16.0, 2.0, 16.0));
+        let view = FlyCamera::new(Vec3::new(16.0, 3.6, 16.0), 0.0, 0.0);
+        for k in 0..3 {
+            sim.weapons.charges.push(Charge {
+                position: Vec3::new(6.0 + k as f32 * 5.0, 2.0, 6.0),
+                velocity: Vec3::ZERO,
+                stuck: true,
+                fuse: None,
+            });
+        }
+        sim.step(
+            &view,
+            WeaponInput {
+                detonate: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sim.carves.len(), 1, "erste Ladung sofort");
+        let mut ticks = 1;
+        while !sim.weapons.charges.is_empty() && ticks < 60 {
+            let before = sim.carves.len();
+            sim.step(&view, WeaponInput::default());
+            assert!(sim.carves.len() - before <= 1, "zwei Ladungen im selben Tick");
+            ticks += 1;
+        }
+        assert_eq!(sim.carves.len(), 3);
+        let expected = (2.0 * CHARGE_RIPPLE_S / TICK).round() as i32;
+        assert!(
+            (ticks - 1 - expected).abs() <= 1,
+            "{ticks} Ticks, erwartet etwa {expected}"
+        );
+        let xs: Vec<f32> = sim.carves.iter().map(|c| c.center.x).collect();
+        assert!(xs.windows(2).all(|w| w[1] > w[0]), "Reihenfolge {xs:?}");
     }
 
     #[test]

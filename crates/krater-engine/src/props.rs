@@ -33,8 +33,8 @@ const BULLET_FUSE: f32 = 0.05;
 /// Grundverzögerung in einer Kette plus Anteil pro Meter Abstand.
 const CHAIN_FUSE: f32 = 0.12;
 const CHAIN_FUSE_PER_M: f32 = 0.05;
-/// Höchstens so viele Fässer explodieren im selben Tick, der Rest folgt im nächsten.
-pub const MAX_BLASTS_PER_TICK: usize = 2;
+/// Höchstens so viele Fässer explodieren im selben Tick, der Rest folgt im nächsten (K-25: eins, ein Fass kostet mit Abtrag und Flood-Fill etwa 5 ms).
+pub const MAX_BLASTS_PER_TICK: usize = 1;
 const GRAVITY: f32 = 20.0;
 
 /// Waagerechter Abstand von der Kistenmitte zur Spielerachse, ab dem man aufsammelt (Meter). Die Kiste
@@ -411,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn at_most_two_blasts_per_tick() {
+    fn blasts_per_tick_are_capped() {
         let w = floor();
         let mut bs: Vec<Barrel> = (0..5)
             .map(|i| Barrel::new(Vec3::new(4.0 + i as f32, 2.0, 8.0)))
@@ -420,7 +420,7 @@ mod tests {
             b.ignite(0.0);
         }
         assert_eq!(tick_barrels(&mut bs, &w, 0.01).len(), MAX_BLASTS_PER_TICK);
-        assert_eq!(bs.len(), 3);
+        assert_eq!(bs.len(), 5 - MAX_BLASTS_PER_TICK);
     }
 
     #[test]

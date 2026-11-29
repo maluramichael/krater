@@ -213,7 +213,11 @@ fn run(cmd: Command) -> Result<(), String> {
                 }
                 if detonate {
                     timed(&mut game, input(0.0, false, true));
-                    // Kurz nach der Zündung: Blitz und Funken noch sichtbar.
+                    // Die Ladungen gehen nacheinander hoch, das Bild kommt kurz nach der letzten: Blitz und
+                    // Funken noch sichtbar.
+                    while !game.weapons.charges.is_empty() {
+                        timed(&mut game, input(0.0, false, false));
+                    }
                     for _ in 0..3 {
                         timed(&mut game, input(0.0, false, false));
                     }

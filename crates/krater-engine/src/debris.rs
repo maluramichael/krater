@@ -12,6 +12,7 @@ use crate::meshing::{mesh_chunk, mesh_world};
 use crate::world::{Sampler, World, split, voxel_position};
 use glam::{IVec3, Quat, Vec3};
 use rapier3d::prelude::{ColliderBuilder, ColliderHandle, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -477,18 +478,23 @@ impl Debris {
                 }
             }
         }
+        // Meshen und Dreiecksnetz parallel pro Chunk (K-25: nach einem Einsturz sonst 5 bis 8 ms in einem
+        // Tick), eingefügt wird danach der Reihe nach.
         // ponytail: Kollision aus dem vollen Chunk-Mesh samt AO, eigenes Meshing ohne AO falls es zu teuer wird.
-        for c in needed {
-            let m = mesh_chunk(world, c);
-            let handle = if m.is_empty() {
-                None
-            } else {
+        let built: Vec<(IVec3, Option<ColliderBuilder>)> = needed
+            .into_par_iter()
+            .map(|c| {
+                let m = mesh_chunk(world, c);
+                if m.is_empty() {
+                    return (c, None);
+                }
                 let vertices = m.vertices.iter().map(|v| rv(Vec3::from(v.position))).collect();
                 let indices = m.indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-                ColliderBuilder::trimesh(vertices, indices)
-                    .ok()
-                    .map(|b| self.physics.insert_collider(b.friction(0.8), None))
-            };
+                (c, ColliderBuilder::trimesh(vertices, indices).ok())
+            })
+            .collect();
+        for (c, builder) in built {
+            let handle = builder.map(|b| self.physics.insert_collider(b.friction(0.8), None));
             self.terrain.insert(c, handle);
         }
     }
