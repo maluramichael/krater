@@ -228,6 +228,8 @@ Nachmessung mit Fässern, Einsturzbauten und Zielen (K-18, gleiche Bedingungen):
 
 Nach K-25 (Hülle aus Stützpunkten, Terrain-Kollision parallel, Haftladungen als Zündkette, ein Fass pro Tick): Rundgang 0,62 ms (längstes 5,0 ms), Raketen 0,75 ms (17,8 ms statt 26,1), Haftladungen 0,61 ms (11,3 ms statt 28,8), Bohrer 0,60 ms (5,2 ms). Gemessen mit `--shot ... --krater` am Wasserturm: Trümmerkörper anlegen 5,0 ms (Inselmesh 3,6 ms, Hülle 0,7 ms), der Rest der Spitze sind Abtrag (2 ms) und Flood-Fill (2,7 ms) im selben Tick.
 
+Nach K-22 (fliegende Fässer), zwei Läufe: Raketen 1,0 ms im Mittel statt 0,75 (mehr Explosionen in der Luft und mehr Partikel), 99 % 2,5 ms, längstes 17 bis 18 ms. Haftladungen 11 bis 14 ms, Bohrer 6 bis 7 ms. Ein einzelnes 34-ms-Bild im Rundgang des ersten Laufs kam beim zweiten nicht wieder (4,7 ms) und stammt nicht aus dem Spiel.
+
 ## Demo-Karte
 
 `maps/steinbruch.ron`: ein Steinbruch mit Felswänden, einem Betonbunker, Metallträgern (`fest`), Stollen im Fels, Kisten mit Munition. Etwa 96x32x96 m.
