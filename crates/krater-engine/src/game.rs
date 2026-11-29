@@ -8,7 +8,7 @@ use crate::debris::{CollapseReport, Debris};
 use crate::font;
 use crate::map::Entity;
 use crate::player::{Player, PlayerInput, TICK};
-use crate::props::{Pickup, RESPAWN_S};
+use crate::props::{self, Barrel, Pickup, RESPAWN_S};
 use crate::render::FrameExtras;
 use crate::weapons::{WeaponInput, Weapons};
 use crate::world::{Sampler, World};
@@ -43,6 +43,8 @@ pub struct Game {
     pub shake: f32,
     /// Munitionskisten aus der Karte.
     pub pickups: Vec<Pickup>,
+    /// Sprengfässer, die noch stehen.
+    pub barrels: Vec<Barrel>,
     /// Kurze Meldung im HUD und ihre Restzeit in Sekunden.
     pub notice: Option<(String, f32)>,
     time: f32,
@@ -64,15 +66,17 @@ impl Game {
             sounds: Vec::new(),
             shake: 0.0,
             pickups: Vec::new(),
+            barrels: Vec::new(),
             notice: None,
             time: 0.0,
             stride: 0.0,
         }
     }
 
-    /// Übernimmt die spielrelevanten Entities einer Karte (Munitionskisten).
+    /// Übernimmt die spielrelevanten Entities einer Karte (Munitionskisten, Sprengfässer).
     pub fn with_entities(mut self, entities: &[Entity]) -> Self {
-        self.pickups = crate::props::pickups(entities);
+        self.pickups = props::pickups(entities);
+        self.barrels = props::barrels(entities);
         self
     }
 
@@ -95,6 +99,28 @@ impl Game {
                     position: at,
                 });
                 self.notify("MUNITION AUFGEFÜLLT");
+            }
+        }
+    }
+
+    /// Fässer sind nicht im SDF: Steckt die Kapsel in einem, schiebt sie waagerecht heraus.
+    // ponytail: kein Draufstehen, Fässer sind nur Hindernisse. Kollision gegen Fässer im Spieler, falls nötig.
+    fn push_out_of_barrels(&mut self) {
+        let p = &mut self.player;
+        let min_d = props::BARREL_RADIUS + crate::player::RADIUS;
+        for b in &self.barrels {
+            let overlap_y =
+                p.position.y < b.position.y + props::BARREL_HEIGHT && p.position.y + p.height > b.position.y;
+            let mut d = p.position - b.position;
+            d.y = 0.0;
+            let len = d.length();
+            if overlap_y && len < min_d {
+                let n = if len > 1e-4 { d / len } else { Vec3::X };
+                p.position += n * (min_d - len);
+                let into = p.velocity.dot(n);
+                if into < 0.0 {
+                    p.velocity -= n * into;
+                }
             }
         }
     }
@@ -146,6 +172,7 @@ impl Game {
             let d = self.player.eye().distance(r.center);
             let reach = r.radius * 10.0;
             self.shake = (self.shake + r.radius * 0.3 * (1.0 - d / reach).max(0.0)).min(1.0);
+            props::ignite_near(&mut self.barrels, r.center, r.radius);
         }
         let c = self.debris.after_carve(&mut self.world, r);
         self.remesh.push(r.dirty.iter().copied());
@@ -182,17 +209,38 @@ impl Game {
                     });
                 }
             }
+            self.push_out_of_barrels();
             self.pickup_tick();
         }
         let view = match fly_view {
             Some(v) => *v,
             None => self.view(input.player.yaw, input.pitch),
         };
+        self.weapons.blockers = self
+            .barrels
+            .iter()
+            .map(|b| (b.center(), props::BARREL_HIT_RADIUS))
+            .collect();
         let results = self
             .weapons
             .tick(&mut self.world, &mut self.player, &view, &input.weapon, TICK);
         self.sounds.append(&mut self.weapons.sounds);
+        for i in std::mem::take(&mut self.weapons.blocker_hits) {
+            if let Some(b) = self.barrels.get_mut(i) {
+                b.shot();
+            }
+        }
         for r in results {
+            self.collapse(&r);
+        }
+        for at in props::tick_barrels(&mut self.barrels, &self.world, TICK) {
+            let r = self.weapons.explode(
+                &mut self.world,
+                &mut self.player,
+                at,
+                props::BARREL_CRATER_M,
+                props::BARREL_PUSH,
+            );
             self.collapse(&r);
         }
         self.debris.tick(&self.world, TICK);
@@ -211,7 +259,8 @@ impl Game {
                 let mut m = self.weapons.world_mesh();
                 m.append(&self.debris.mesh());
                 m.append(&self.weapons.effects.mesh(view));
-                m.append(&crate::props::pickup_mesh(&self.pickups, self.time));
+                m.append(&props::pickup_mesh(&self.pickups, self.time));
+                m.append(&props::barrel_mesh(&self.barrels, self.time));
                 m
             },
             overlay: if show_weapon {
@@ -263,6 +312,77 @@ mod tests {
         let extras = g.extras(&view, true, (480, 270), &[[255; 3]; 64]);
         assert!(!extras.overlay.is_empty());
         assert!(extras.hud.is_some());
+    }
+
+    /// Drei Gewehrtreffer zünden das vordere Fass, dessen Explosion das zweite. Beide reißen Krater,
+    /// die Kugeln selbst kerben nichts hinter dem Fass.
+    #[test]
+    fn rifle_ignites_barrel_and_chain_follows() {
+        let mut w = World::new();
+        w.fill_sdf(glam::IVec3::new(0, 0, 0), glam::IVec3::new(3, 1, 3), |p| (p.y - 2.0, 1));
+        let mut g = Game::new(w, Player::new(Vec3::new(12.0, 2.0, 16.0))).with_entities(&[
+            Entity::Fass { pos: [12.0, 2.0, 12.0] },
+            Entity::Fass { pos: [12.0, 2.0, 10.0] },
+        ]);
+        for _ in 0..10 {
+            g.tick(&GameInput::default(), None);
+        }
+        // Blick nach Norden (-Z) auf die Fassmitte, 4 m vor und 1,1 m unter dem Auge.
+        let pitch = -(1.1f32 / 4.0).atan().to_degrees();
+        let fire = GameInput {
+            pitch,
+            weapon: WeaponInput {
+                fire: true,
+                select: Some(WeaponKind::Sturmgewehr),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut shots = 0;
+        while g.barrels.len() == 2 && g.barrels[0].fuse.is_none() && shots < 60 {
+            g.tick(&fire, None);
+            shots += 1;
+        }
+        assert_eq!(g.barrels[0].hits, props::BULLETS_TO_IGNITE, "nach {shots} Ticks");
+        assert!(g.remesh.is_empty(), "Kugeln haben hinter dem Fass gekerbt");
+        let mut blasts = Vec::new();
+        for t in 0..120 {
+            let before = g.barrels.len();
+            g.tick(
+                &GameInput {
+                    pitch,
+                    ..Default::default()
+                },
+                None,
+            );
+            if g.barrels.len() < before {
+                blasts.push(t);
+            }
+        }
+        assert!(g.barrels.is_empty(), "Kette hat nicht gezündet");
+        assert_eq!(blasts.len(), 2);
+        assert!(blasts[1] > blasts[0], "zweites Fass später: {blasts:?}");
+        assert!(!g.remesh.is_empty(), "Krater fehlen");
+        assert!(g.take_sounds().iter().filter(|s| s.sfx == Sfx::ExplosionGross).count() >= 2);
+    }
+
+    #[test]
+    fn player_cannot_walk_through_a_barrel() {
+        let mut w = World::new();
+        w.fill_sdf(glam::IVec3::new(0, 0, 0), glam::IVec3::new(2, 1, 2), |p| (p.y - 2.0, 1));
+        let mut g = Game::new(w, Player::new(Vec3::new(8.0, 2.0, 11.0)))
+            .with_entities(&[Entity::Fass { pos: [8.0, 2.0, 8.0] }]);
+        let walk = GameInput {
+            player: PlayerInput {
+                forward: 1.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            g.tick(&walk, None);
+        }
+        assert!(g.player.position.z > 8.0 + 0.69, "{:?}", g.player.position);
     }
 
     /// Kiste füllt nur auf, wenn etwas fehlt, ist danach 30 s leer und füllt dann wieder auf.

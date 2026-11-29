@@ -187,10 +187,12 @@ mod tests {
         let ticks = (DEMO_SECONDS / TICK) as usize;
         for _ in 0..ticks {
             let phase = Phase::at(g.time());
-            let before = g.remesh.len();
             g.tick(&step(g.time(), cam.yaw), None);
-            if g.remesh.len() > before {
+            // Ticks mit Abtrag zählen. Die Warteschlange wird geleert statt gemesht, sonst zählen
+            // Chunks, die schon vorgemerkt sind (Fässer, frühere Krater), nicht mehr mit.
+            if !g.remesh.is_empty() {
                 carves[Phase::ALL.iter().position(|&p| p == phase).unwrap()] += 1;
+                g.remesh = Default::default();
             }
         }
         assert_eq!(g.weapons.ammo(WeaponKind::Raketenwerfer), 0, "alle 20 Raketen raus");

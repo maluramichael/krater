@@ -81,9 +81,10 @@ pub enum Entity {
         color: [f32; 3],
         radius: f32,
     },
-    Munitionskiste {
-        pos: [f32; 3],
-    },
+    /// Munition, `pos` ist die Unterkante der Kiste (die Kiste selbst ist ein Brush).
+    Munitionskiste { pos: [f32; 3] },
+    /// Sprengfass, `pos` ist die Mitte der Unterseite.
+    Fass { pos: [f32; 3] },
 }
 
 /// Sonne: Richtung zur Sonne und Farbe (linear RGB).

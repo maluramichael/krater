@@ -5,10 +5,36 @@
 //! bekommt die Munition aller Waffen bis zum Startwert aufgefüllt, danach ist die Kiste 30 s leer.
 //! Der Pickup hängt an der Stelle, nicht am Brush: Ist die Kiste weggesprengt, liegt die Munition
 //! trotzdem dort.
+//!
+//! Sprengfässer (K-16): eigene Objekte außerhalb des SDF. Drei Gewehrtreffer oder eine Explosion in
+//! der Nähe zünden ein Fass, nach einer kurzen Verzögerung (länger mit dem Abstand zur auslösenden
+//! Explosion) geht es mit einem 2,5-m-Krater hoch. So läuft eine Kette über mehrere Ticks, statt
+//! alle Krater in einem Frame zu schneiden. Fehlt der Boden unter einem Fass, fällt es.
 
 use crate::map::Entity;
 use crate::mesh::Mesh;
+use crate::world::{Sampler, World};
 use glam::Vec3;
+
+/// Fass: Radius und Höhe (Meter).
+pub const BARREL_RADIUS: f32 = 0.35;
+pub const BARREL_HEIGHT: f32 = 1.0;
+/// Kugel um die Fassmitte, an der Kugeln und Raketen hängen bleiben.
+pub const BARREL_HIT_RADIUS: f32 = 0.5;
+/// Krater eines explodierenden Fasses.
+pub const BARREL_CRATER_M: f32 = 2.5;
+/// Rückstoß auf den Spieler (wie Rakete und Haftladung, m/s am Explosionsort).
+pub const BARREL_PUSH: f32 = 14.0;
+/// So viele Gewehrtreffer zünden ein Fass.
+pub const BULLETS_TO_IGNITE: u32 = 3;
+/// Zünder nach Gewehrtreffern (Sekunden).
+const BULLET_FUSE: f32 = 0.05;
+/// Grundverzögerung in einer Kette plus Anteil pro Meter Abstand.
+const CHAIN_FUSE: f32 = 0.12;
+const CHAIN_FUSE_PER_M: f32 = 0.05;
+/// Höchstens so viele Fässer explodieren im selben Tick, der Rest folgt im nächsten.
+pub const MAX_BLASTS_PER_TICK: usize = 2;
+const GRAVITY: f32 = 20.0;
 
 /// Waagerechter Abstand von der Kistenmitte zur Spielerachse, ab dem man aufsammelt (Meter). Die Kiste
 /// ist 1 m breit, die Kapsel hat 0,35 m Radius: Wer an der Kiste steht, ist nah genug.
@@ -82,9 +108,239 @@ pub fn pickup_mesh(pickups: &[Pickup], time: f32) -> Mesh {
     m
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Barrel {
+    /// Mitte der Unterseite.
+    pub position: Vec3,
+    /// Fallgeschwindigkeit (nach unten negativ).
+    pub velocity_y: f32,
+    /// Gewehrtreffer bisher.
+    pub hits: u32,
+    /// Restzeit bis zur Explosion, `None` solange nicht gezündet.
+    pub fuse: Option<f32>,
+}
+
+impl Barrel {
+    pub fn new(position: Vec3) -> Self {
+        Self {
+            position,
+            velocity_y: 0.0,
+            hits: 0,
+            fuse: None,
+        }
+    }
+
+    pub fn center(&self) -> Vec3 {
+        self.position + Vec3::Y * (BARREL_HEIGHT * 0.5)
+    }
+
+    /// Zünden. Ein schon laufender, kürzerer Zünder bleibt.
+    pub fn ignite(&mut self, delay: f32) {
+        self.fuse = Some(self.fuse.map_or(delay, |f| f.min(delay)));
+    }
+
+    /// Ein Gewehrtreffer. Der dritte zündet.
+    pub fn shot(&mut self) {
+        self.hits += 1;
+        if self.hits >= BULLETS_TO_IGNITE {
+            self.ignite(BULLET_FUSE);
+        }
+    }
+}
+
+/// Alle Sprengfässer einer Karte.
+pub fn barrels(entities: &[Entity]) -> Vec<Barrel> {
+    entities
+        .iter()
+        .filter_map(|e| match e {
+            Entity::Fass { pos } => Some(Barrel::new(Vec3::from(*pos))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Explosion mit Kraterradius `radius` bei `at`: zündet Fässer in Reichweite, je weiter weg, desto später.
+pub fn ignite_near(barrels: &mut [Barrel], at: Vec3, radius: f32) {
+    let reach = radius + 1.5;
+    for b in barrels {
+        let d = b.center().distance(at);
+        if d < reach {
+            b.ignite(CHAIN_FUSE + d * CHAIN_FUSE_PER_M);
+        }
+    }
+}
+
+/// Fallen, Zünder herunterzählen. Liefert die Mitten der Fässer, die jetzt explodieren (höchstens
+/// [`MAX_BLASTS_PER_TICK`]) und nimmt sie aus der Liste. Fässer unter der Karte verschwinden.
+pub fn tick_barrels(barrels: &mut Vec<Barrel>, world: &World, dt: f32) -> Vec<Vec3> {
+    let mut s = Sampler::new(world);
+    for b in barrels.iter_mut() {
+        if let Some(f) = &mut b.fuse {
+            *f -= dt;
+        }
+        // Frei, wenn unter der Unterseite Luft ist. Fallen in Schritten von höchstens 0,1 m.
+        if b.velocity_y < 0.0 || s.sample(b.position) > 0.08 {
+            b.velocity_y -= GRAVITY * dt;
+            let dy = b.velocity_y * dt;
+            let steps = (dy.abs() / 0.1).ceil().max(1.0) as usize;
+            for _ in 0..steps {
+                let next = b.position + Vec3::Y * (dy / steps as f32);
+                if s.sample(next) <= 0.0 {
+                    b.velocity_y = 0.0;
+                    break;
+                }
+                b.position = next;
+            }
+        }
+    }
+    barrels.retain(|b| b.position.y > -5.0);
+    let mut blasts = Vec::new();
+    let mut i = 0;
+    while i < barrels.len() {
+        if blasts.len() < MAX_BLASTS_PER_TICK && barrels[i].fuse.is_some_and(|f| f <= 0.0) {
+            blasts.push(barrels.remove(i).center());
+        } else {
+            i += 1;
+        }
+    }
+    blasts
+}
+
+/// Fässer als Achteck aus zwei um 45 Grad gedrehten Boxen, rot mit ockerfarbenem Band und dunklem
+/// Deckel. Gezündete Fässer flackern hell.
+pub fn barrel_mesh(barrels: &[Barrel], time: f32) -> Mesh {
+    let mut m = Mesh::default();
+    let side = BARREL_RADIUS * std::f32::consts::FRAC_1_SQRT_2 * 1.08;
+    for b in barrels {
+        let lit = b.fuse.is_some() && (time * 14.0).fract() < 0.5;
+        let body = if lit { [0.95, 0.55, 0.2] } else { [0.55, 0.12, 0.07] };
+        let c = b.center();
+        for a in [0.0f32, std::f32::consts::FRAC_PI_4] {
+            let x = Vec3::new(a.cos(), 0.0, a.sin());
+            let axes = [x, Vec3::Y, x.cross(Vec3::Y)];
+            m.push_oriented_box(c, Vec3::new(side, BARREL_HEIGHT * 0.5, side), axes, body);
+            m.push_oriented_box(
+                c + Vec3::Y * 0.12,
+                Vec3::new(side + 0.015, 0.06, side + 0.015),
+                axes,
+                [0.75, 0.55, 0.12],
+            );
+            m.push_oriented_box(
+                c + Vec3::Y * (BARREL_HEIGHT * 0.5),
+                Vec3::new(side * 0.9, 0.02, side * 0.9),
+                axes,
+                [0.2, 0.18, 0.16],
+            );
+        }
+    }
+    m
+}
+
+/// Erster Schnitt eines Strahls mit einer der Kugeln, als (Index, Abstand).
+pub fn ray_spheres(origin: Vec3, dir: Vec3, spheres: &[(Vec3, f32)], max: f32) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, &(c, r)) in spheres.iter().enumerate() {
+        let oc = origin - c;
+        let b = oc.dot(dir);
+        let disc = b * b - (oc.length_squared() - r * r);
+        if disc < 0.0 {
+            continue;
+        }
+        let t = -b - disc.sqrt();
+        if t >= 0.0 && t <= max && best.is_none_or(|(_, bt)| t < bt) {
+            best = Some((i, t));
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Boden auf y = 2 m über einem 16-m-Feld.
+    fn floor() -> World {
+        let mut w = World::new();
+        w.fill_sdf(glam::IVec3::new(0, 0, 0), glam::IVec3::new(2, 1, 2), |p| (p.y - 2.0, 1));
+        w
+    }
+
+    #[test]
+    fn three_bullets_ignite_a_barrel() {
+        let mut b = Barrel::new(Vec3::ZERO);
+        b.shot();
+        b.shot();
+        assert!(b.fuse.is_none());
+        b.shot();
+        assert_eq!(b.fuse, Some(BULLET_FUSE));
+        // Eine Explosion verlängert einen kürzeren Zünder nicht.
+        b.ignite(1.0);
+        assert_eq!(b.fuse, Some(BULLET_FUSE));
+    }
+
+    #[test]
+    fn barrel_rests_on_the_floor_and_falls_when_it_is_gone() {
+        let w = floor();
+        let mut bs = vec![Barrel::new(Vec3::new(8.0, 2.0, 8.0))];
+        for _ in 0..60 {
+            tick_barrels(&mut bs, &w, 1.0 / 60.0);
+        }
+        assert!((bs[0].position.y - 2.0).abs() < 0.1, "{:?}", bs[0].position);
+        // In der Luft gestartet: fällt und landet auf dem Boden.
+        let mut bs = vec![Barrel::new(Vec3::new(8.0, 6.0, 8.0))];
+        for _ in 0..120 {
+            tick_barrels(&mut bs, &w, 1.0 / 60.0);
+        }
+        assert!((bs[0].position.y - 2.0).abs() < 0.15, "{:?}", bs[0].position);
+        assert_eq!(bs[0].velocity_y, 0.0);
+    }
+
+    #[test]
+    fn chain_reaction_runs_over_several_ticks_in_order_of_distance() {
+        let w = floor();
+        let mut bs: Vec<Barrel> = (0..4)
+            .map(|i| Barrel::new(Vec3::new(4.0 + i as f32 * 2.0, 2.0, 8.0)))
+            .collect();
+        // Ein Krater links neben dem ersten Fass.
+        ignite_near(&mut bs, Vec3::new(3.0, 2.5, 8.0), 2.0);
+        let mut order = Vec::new();
+        let dt = 1.0 / 60.0;
+        for tick in 0..300 {
+            for at in tick_barrels(&mut bs, &w, dt) {
+                order.push((tick, at.x));
+                // Jede Explosion zündet die Nachbarn, wie im Spiel.
+                ignite_near(&mut bs, at, BARREL_CRATER_M);
+            }
+        }
+        assert!(bs.is_empty(), "alle Fässer hoch");
+        let xs: Vec<f32> = order.iter().map(|o| o.1).collect();
+        assert_eq!(xs, vec![4.0, 6.0, 8.0, 10.0]);
+        // Zeitversetzt: jede folgende Explosion in einem späteren Tick.
+        assert!(order.windows(2).all(|w| w[1].0 > w[0].0), "{order:?}");
+    }
+
+    #[test]
+    fn at_most_two_blasts_per_tick() {
+        let w = floor();
+        let mut bs: Vec<Barrel> = (0..5)
+            .map(|i| Barrel::new(Vec3::new(4.0 + i as f32, 2.0, 8.0)))
+            .collect();
+        for b in &mut bs {
+            b.ignite(0.0);
+        }
+        assert_eq!(tick_barrels(&mut bs, &w, 0.01).len(), MAX_BLASTS_PER_TICK);
+        assert_eq!(bs.len(), 3);
+    }
+
+    #[test]
+    fn ray_hits_the_nearest_sphere() {
+        let spheres = [(Vec3::new(0.0, 0.0, -10.0), 0.5), (Vec3::new(0.0, 0.0, -5.0), 0.5)];
+        let hit = ray_spheres(Vec3::ZERO, Vec3::NEG_Z, &spheres, 100.0).unwrap();
+        assert_eq!(hit.0, 1);
+        assert!((hit.1 - 4.5).abs() < 1e-4);
+        assert!(ray_spheres(Vec3::ZERO, Vec3::NEG_Z, &spheres, 4.0).is_none());
+        assert!(ray_spheres(Vec3::ZERO, Vec3::X, &spheres, 100.0).is_none());
+    }
 
     #[test]
     fn reach_covers_standing_next_to_the_crate_but_not_above_or_far() {

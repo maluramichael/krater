@@ -140,6 +140,11 @@ pub struct Weapons {
     /// Laufzeit für Animationen (Bohrerspitze).
     time: f32,
     drilling: bool,
+    /// Kugeln (Mitte, Radius), an denen Gewehrkugeln und Raketen vor dem Terrain hängen bleiben
+    /// (Sprengfässer). Setzt das Spiel vor jedem Tick.
+    pub blockers: Vec<(Vec3, f32)>,
+    /// Indizes in `blockers`, die das Gewehr in diesem Tick getroffen hat.
+    pub blocker_hits: Vec<usize>,
 }
 
 impl Default for Weapons {
@@ -170,6 +175,8 @@ impl Weapons {
             kick: 0.0,
             time: 0.0,
             drilling: false,
+            blockers: Vec::new(),
+            blocker_hits: Vec::new(),
         }
     }
 
@@ -233,7 +240,14 @@ impl Weapons {
     }
 
     /// Explosion: Krater, Splash mit Rückstoß auf den Spieler, Blitz, Funken.
-    fn explode(&mut self, world: &mut World, player: &mut Player, at: Vec3, radius: f32, push: f32) -> CarveResult {
+    pub(crate) fn explode(
+        &mut self,
+        world: &mut World,
+        player: &mut Player,
+        at: Vec3,
+        radius: f32,
+        push: f32,
+    ) -> CarveResult {
         let seed = self.next_seed();
         let result = world.carve(at, radius, seed);
         let center = player.position + Vec3::Y * (player.height * 0.5);
@@ -296,7 +310,12 @@ impl Weapons {
                     self.sound(Sfx::Schuss, eye);
                     self.muzzle_flash(eye + fwd * 0.9, 0.05);
                     let dir = self.spread(view, RIFLE_SPREAD_DEG);
-                    if let Some(hit) = world.raycast(eye, dir, RIFLE_RANGE) {
+                    let wall = world.raycast(eye, dir, RIFLE_RANGE);
+                    let wall_t = wall.map_or(RIFLE_RANGE, |h| h.distance(eye));
+                    if let Some((i, t)) = crate::props::ray_spheres(eye, dir, &self.blockers, wall_t) {
+                        self.blocker_hits.push(i);
+                        self.burst(eye + dir * (t - 0.05), 6, 5.0);
+                    } else if let Some(hit) = wall {
                         let seed = self.next_seed();
                         out.push(world.carve_with(hit, RIFLE_NICK_M, seed, CarveStyle::ROUND));
                         self.burst(hit - dir * 0.05, 6, 5.0);
@@ -364,7 +383,8 @@ impl Weapons {
                 let mut hit = None;
                 for _ in 0..steps {
                     r.position += delta / steps as f32;
-                    if s.sample(r.position) < IMPACT_DIST {
+                    let blocked = self.blockers.iter().any(|&(c, rad)| c.distance(r.position) < rad);
+                    if blocked || s.sample(r.position) < IMPACT_DIST {
                         hit = Some(r.position);
                         break;
                     }

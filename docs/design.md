@@ -54,7 +54,7 @@ Umsetzung (K-03), Beispiel `maps/test.ron`:
 - `Map(name, size, base_material, bedrock, brushes, entities)`. Die Welt reicht von (0, 0, 0) bis `size` Meter, aufgerundet auf ganze Chunks.
 - `Brush(op: Air|Solid, form, pos, rot, material, fest)`. Formen: `Box(size)`, `Zylinder(radius, height)`, `Kugel(radius)`, `Keil(size)` (Rampe, steigt nach +Z), `Kegel(radius, height)` (Spitze oben). Alle um `pos` zentriert, `rot` ist Gier, Nick, Roll in Grad. `rot`, `material` (Standard `Fels`) und `fest` (Standard `false`) dürfen fehlen.
 - Materialnamen: `Fels`, `Geroell`, `Erde`, `Beton`, `Metall`, `Grundgestein`, `Rost`. Die Krater-Innenseite entsteht nur durch Sprengen.
-- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`. Die Kiste selbst ist ein Rost-Brush, die Entity markiert ihre Unterkante für den Pickup (K-15).
+- Entities: `Spawn(pos, yaw, pitch)` (Füße, Kamera auf 1,6 m Augenhöhe, `pitch` optional), `Licht(pos, color, radius)`, `Munitionskiste(pos)`, `Fass(pos)` (K-16). Die Kiste selbst ist ein Rost-Brush, die Entity markiert ihre Unterkante für den Pickup (K-15).
 - Luft-Brushes, die aneinandergrenzen, müssen sich überlappen. Stoßen zwei Luft-Formen nur mit den Flächen aneinander (Himmel über einem Abbau, Stollen an einer Wand), ergibt `max(-a, -b)` dort Abstand 0, obwohl beide Seiten Luft sind: Es gibt kein Mesh, aber der Spieler steht auf einer unsichtbaren Fläche. Im Steinbruch ragt deshalb jede Terrasse 1 m in die darüber, ein Test prüft die Stellen.
 - Backen pro Voxel: Start bei Abstand minus unendlich mit Grundmaterial, Air `max(d, -form)`, Solid `min(d, form)` und Material innerhalb der Form, zuletzt Grundgestein mit `fest` unter `bedrock`. `fest` steht als Bit 7 im Material-Byte. Chunks werden parallel (rayon) gebacken, Brushes außerhalb von Chunk plus Band übersprungen.
 
@@ -77,7 +77,7 @@ Umsetzung (K-05):
 
 ## Module
 
-Stand K-15. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
+Stand K-16. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krater` parst nur die Kommandozeile und ruft die Engine auf.
 
 | Modul | Inhalt |
 |---|---|
@@ -98,7 +98,7 @@ Stand K-15. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `game` | Spielzustand pro Tick: Welt, Spieler, Waffen, Trümmer, Remesh |
 | `debris` | Flood-Fill nach Inseln, Trümmerkörper mit rapier3d, Brocken |
 | `particles` | Billboard-Partikel: Explosion, Rauch, Staub, Funken |
-| `props` | Spielobjekte aus den Entities: Munitionskisten mit Pickup, Respawn und Symbol |
+| `props` | Spielobjekte aus den Entities: Munitionskisten mit Pickup und Respawn, Sprengfässer mit Kettenreaktion |
 | `audio` | Sound-Ereignisse und räumliche Wiedergabe mit kira |
 | `demo` | Skript für den 30-s-Demo-Lauf und seine Messung |
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
@@ -164,6 +164,15 @@ Fenster und `--shot` nehmen eine Karte (`maps/test.ron`) oder eine der Szenen `h
   - Wer waagerecht höchstens 1,4 m von der Kistenmitte steht (Höhe zwischen Füßen minus 0,8 m und Kopf), bekommt die Munition aller Waffen bis zum Startwert aufgefüllt. Ist schon alles voll, bleibt die Kiste voll. Danach ist sie 30 s leer.
   - Über einer vollen Kiste schweben drei leuchtende Patronen (Material 100 wie die Partikel), drehen sich und wippen. Beim Aufsammeln: Sound `aufnehmen` (Klacken plus zwei Rechtecktöne im Quintabstand) und 2 s die Meldung MUNITION AUFGEFÜLLT im HUD.
   - Der Pickup hängt an der Stelle, nicht am Brush: Auch eine weggesprengte Kiste füllt noch auf.
+
+  Umsetzung Sprengfässer (K-16), Modul `props`:
+
+  - Entity `Fass(pos)` (Mitte der Unterseite). Fässer liegen nicht im SDF, sondern sind eigene Objekte: Zylinder mit 0,35 m Radius und 1 m Höhe, gezeichnet als Achteck aus zwei gedrehten Boxen, rot mit ockerfarbenem Band. Gezündet flackern sie hell.
+  - Zünden: drei Gewehrtreffer (Zünder 0,05 s) oder eine Explosion ab 1 m Kraterradius im Abstand bis Radius plus 1,5 m. Der Zünder ist dann 0,12 s plus 0,05 s pro Meter Abstand, ein schon laufender kürzerer bleibt. Explosion wie eine Haftladung: 2,5-m-Krater, Splash mit 14 m/s Rückstoß, Blitz, großer Knall. So läuft eine Kette zeitversetzt durch eine Gruppe, und höchstens zwei Fässer gehen im selben Tick hoch (der Rest im nächsten), damit kein Frame alle Krater auf einmal schneiden muss.
+  - Gewehrkugeln und Raketen bleiben an einer Kugel mit 0,5 m Radius um die Fassmitte hängen (`Weapons::blockers`, vom Spiel vor jedem Tick gesetzt). Kugeln kerben dann nichts dahinter, Raketen explodieren am Fass. Haftladungen und Bohrer gehen durch.
+  - Fehlt Boden unter dem Fass (trilinearer Abstand an der Unterseite über 0,08 m), fällt es mit 20 m/s² in Schritten von höchstens 0,1 m, bis es aufsetzt. Unter der Karte verschwindet es.
+  - Der Spieler wird waagerecht aus Fässern geschoben. Draufstellen geht nicht.
+  - Im Steinbruch stehen zwölf Fässer in fünf Gruppen: in Sichtweite des Spawns auf Terrasse 1, am Nordrand von Terrasse 2, an der Nordwand des Bunkers, unter der westlichen Trägerstütze und im Stollen Ost.
 
 ## Assets
 
