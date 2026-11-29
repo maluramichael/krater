@@ -542,7 +542,7 @@ mod tests {
 
     /// Bergwerk (K-23): Fördergerüst (zwei Krater an den Beinpaaren), Erzsilo und Funkmast (je ein
     /// Krater am Fuß) stürzen als Trümmer ein und zählen als zerstört. Das Sprengstofflager fällt durch
-    /// seine eigenen Fässer, wenn ein Krater drinnen (Rakete durch die Tür) sie zündet.
+    /// seine eigenen Fässer, wenn eine Rakete durch die Tür an der Rückwand einschlägt.
     #[test]
     fn bergwerk_targets_fall() {
         let map = load_map("bergwerk.ron");
@@ -567,7 +567,7 @@ mod tests {
             assert!(o.destroyed, "{} bei {:.2}", o.name, o.progress());
             assert!(g.debris.len() > before, "{}: kein Trümmerkörper", o.name);
         }
-        g.carve(Vec3::new(16.0, 11.0, 70.8), 1.5, 200);
+        g.carve(Vec3::new(16.0, 11.2, 68.6), 2.0, 200);
         for _ in 0..(3.0 / TICK) as usize {
             g.tick(&GameInput::default(), None);
         }

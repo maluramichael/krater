@@ -30,9 +30,12 @@ pub const BARREL_PUSH: f32 = 14.0;
 pub const BULLETS_TO_IGNITE: u32 = 3;
 /// Zünder nach Gewehrtreffern (Sekunden).
 const BULLET_FUSE: f32 = 0.05;
-/// Grundverzögerung in einer Kette plus Anteil pro Meter Abstand.
-const CHAIN_FUSE: f32 = 0.12;
-const CHAIN_FUSE_PER_M: f32 = 0.05;
+/// Grundverzögerung in einer Kette plus Anteil pro Meter Abstand. Lang genug, dass man das Fass fliegen
+/// sieht (K-22).
+const CHAIN_FUSE: f32 = 0.3;
+const CHAIN_FUSE_PER_M: f32 = 0.08;
+/// So schnell (m/s) schleudert eine Explosion ein Fass direkt daneben weg, weiter weg weniger.
+const BLAST_THROW: f32 = 14.0;
 /// Höchstens so viele Fässer explodieren im selben Tick, der Rest folgt im nächsten (K-25: eins, ein Fass kostet mit Abtrag und Flood-Fill etwa 5 ms).
 pub const MAX_BLASTS_PER_TICK: usize = 1;
 const GRAVITY: f32 = 20.0;
@@ -51,8 +54,8 @@ pub struct Pickup {
     pub position: Vec3,
     /// Restzeit bis zum Respawn, 0 heißt verfügbar.
     pub respawn: f32,
-    /// Fallgeschwindigkeit (nach unten negativ).
-    pub velocity_y: f32,
+    /// Geschwindigkeit beim Fliegen und Fallen (m/s), null im Stand.
+    pub velocity: Vec3,
 }
 
 impl Pickup {
@@ -60,7 +63,7 @@ impl Pickup {
         Self {
             position,
             respawn: 0.0,
-            velocity_y: 0.0,
+            velocity: Vec3::ZERO,
         }
     }
 
@@ -91,20 +94,25 @@ pub const CRATE_HALF: Vec3 = Vec3::new(0.5, 0.3, 0.35);
 /// Kreis, mit dem die Kiste den Spieler wegschiebt (Radius in Metern).
 pub const CRATE_PUSH_RADIUS: f32 = 0.45;
 
-/// Fallen, solange unter `position` Luft ist, in Schritten von höchstens 0,1 m.
-fn settle(position: &mut Vec3, velocity_y: &mut f32, s: &mut Sampler, dt: f32) {
-    if *velocity_y < 0.0 || s.sample(*position) > 0.08 {
-        *velocity_y -= GRAVITY * dt;
-        let dy = *velocity_y * dt;
-        let steps = (dy.abs() / 0.1).ceil().max(1.0) as usize;
-        for _ in 0..steps {
-            let next = *position + Vec3::Y * (dy / steps as f32);
-            if s.sample(next) <= 0.0 {
-                *velocity_y = 0.0;
-                break;
-            }
-            *position = next;
+/// Fliegen und fallen: Schwerkraft, Schritte von höchstens 0,1 m. `position` ist die Mitte der
+/// Unterseite, `radius` der Körper darüber (eine Kugel auf Höhe `radius`), damit er auch seitlich nicht
+/// in Wände fliegt. Trifft er das Terrain, bleibt er stehen und fällt danach senkrecht, falls unter ihm
+/// Luft ist. Ein stehender Gegenstand auf Boden kostet nur eine Abfrage.
+fn settle(position: &mut Vec3, velocity: &mut Vec3, radius: f32, s: &mut Sampler, dt: f32) {
+    if *velocity == Vec3::ZERO && s.sample(*position) <= 0.08 {
+        return;
+    }
+    velocity.y -= GRAVITY * dt;
+    let delta = *velocity * dt;
+    let steps = (delta.length() / 0.1).ceil().max(1.0) as usize;
+    for _ in 0..steps {
+        let next = *position + delta / steps as f32;
+        let body = next + Vec3::Y * radius;
+        if s.sample(next) <= 0.0 || s.sample(body) <= radius * 0.9 {
+            *velocity = Vec3::ZERO;
+            break;
         }
+        *position = next;
     }
 }
 
@@ -113,7 +121,7 @@ pub fn tick_pickups(pickups: &mut [Pickup], world: &World, dt: f32) {
     let mut s = Sampler::new(world);
     for p in pickups {
         p.respawn = (p.respawn - dt).max(0.0);
-        settle(&mut p.position, &mut p.velocity_y, &mut s, dt);
+        settle(&mut p.position, &mut p.velocity, CRATE_HALF.z, &mut s, dt);
     }
 }
 
@@ -216,8 +224,8 @@ pub fn pickup_mesh(pickups: &[Pickup], time: f32) -> Mesh {
 pub struct Barrel {
     /// Mitte der Unterseite.
     pub position: Vec3,
-    /// Fallgeschwindigkeit (nach unten negativ).
-    pub velocity_y: f32,
+    /// Geschwindigkeit beim Fliegen und Fallen (m/s), null im Stand.
+    pub velocity: Vec3,
     /// Gewehrtreffer bisher.
     pub hits: u32,
     /// Restzeit bis zur Explosion, `None` solange nicht gezündet.
@@ -228,7 +236,7 @@ impl Barrel {
     pub fn new(position: Vec3) -> Self {
         Self {
             position,
-            velocity_y: 0.0,
+            velocity: Vec3::ZERO,
             hits: 0,
             fuse: None,
         }
@@ -263,13 +271,18 @@ pub fn barrels(entities: &[Entity]) -> Vec<Barrel> {
         .collect()
 }
 
-/// Explosion mit Kraterradius `radius` bei `at`: zündet Fässer in Reichweite, je weiter weg, desto später.
+/// Explosion mit Kraterradius `radius` bei `at`: zündet Fässer in Reichweite, je weiter weg, desto später,
+/// und schleudert sie schräg nach oben vom Knall weg (K-22). Sie gehen dann dort hoch, wo sie landen.
 pub fn ignite_near(barrels: &mut [Barrel], at: Vec3, radius: f32) {
     let reach = radius + 1.5;
     for b in barrels {
-        let d = b.center().distance(at);
+        let c = b.center();
+        let d = c.distance(at);
         if d < reach {
             b.ignite(CHAIN_FUSE + d * CHAIN_FUSE_PER_M);
+            let away = (c - at).with_y(0.0).normalize_or_zero();
+            let dir = (away + Vec3::Y * 1.2).normalize();
+            b.velocity += dir * BLAST_THROW * (1.0 - d / reach).max(0.3);
         }
     }
 }
@@ -282,7 +295,7 @@ pub fn tick_barrels(barrels: &mut Vec<Barrel>, world: &World, dt: f32) -> Vec<Ve
         if let Some(f) = &mut b.fuse {
             *f -= dt;
         }
-        settle(&mut b.position, &mut b.velocity_y, &mut s, dt);
+        settle(&mut b.position, &mut b.velocity, BARREL_RADIUS, &mut s, dt);
     }
     barrels.retain(|b| b.position.y > -5.0);
     let mut blasts = Vec::new();
@@ -383,7 +396,7 @@ mod tests {
             tick_barrels(&mut bs, &w, 1.0 / 60.0);
         }
         assert!((bs[0].position.y - 2.0).abs() < 0.15, "{:?}", bs[0].position);
-        assert_eq!(bs[0].velocity_y, 0.0);
+        assert_eq!(bs[0].velocity, Vec3::ZERO);
     }
 
     #[test]
@@ -404,10 +417,33 @@ mod tests {
             }
         }
         assert!(bs.is_empty(), "alle Fässer hoch");
-        let xs: Vec<f32> = order.iter().map(|o| o.1).collect();
-        assert_eq!(xs, vec![4.0, 6.0, 8.0, 10.0]);
+        assert_eq!(order.len(), 4);
         // Zeitversetzt: jede folgende Explosion in einem späteren Tick.
         assert!(order.windows(2).all(|w| w[1].0 > w[0].0), "{order:?}");
+        // Die Fässer fliegen vom Knall weg (nach +X), keines geht dort hoch, wo es stand (K-22).
+        for (x0, (_, x)) in [4.0, 6.0, 8.0, 10.0].iter().zip(&order) {
+            assert!(*x > *x0 - 1.0, "{order:?}");
+        }
+        let flown = [4.0, 6.0, 8.0, 10.0].iter().zip(&order).any(|(x0, o)| o.1 - x0 > 1.0);
+        assert!(flown, "kein Fass ist weggeflogen: {order:?}");
+    }
+
+    /// Ein Fass neben einer Explosion fliegt im Bogen weg, landet auf dem Boden und bleibt dort liegen.
+    #[test]
+    fn blast_throws_a_barrel_in_an_arc() {
+        let w = floor();
+        let mut bs = vec![Barrel::new(Vec3::new(8.0, 2.0, 8.0))];
+        ignite_near(&mut bs, Vec3::new(7.0, 2.5, 8.0), 2.0);
+        bs[0].fuse = None;
+        let mut top: f32 = 0.0;
+        for _ in 0..120 {
+            tick_barrels(&mut bs, &w, 1.0 / 60.0);
+            top = top.max(bs[0].position.y);
+        }
+        let b = bs[0];
+        assert!(top > 3.0, "kein Bogen, höchster Punkt {top}");
+        assert!(b.position.x > 10.0, "nicht weggeflogen: {}", b.position);
+        assert!((b.position.y - 2.0).abs() < 0.15 && b.velocity == Vec3::ZERO, "{b:?}");
     }
 
     #[test]
