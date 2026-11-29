@@ -307,4 +307,36 @@ mod tests {
             assert!(s.sample(p) > 0.5, "Fläche mit Abstand {} bei {p}", s.sample(p));
         }
     }
+
+    /// Bergwerk (K-23): Spawn steht im Tal, an allen Stellen, wo Luft-Brushes aneinanderstoßen, ist
+    /// wirklich Luft (Tal und Himmel, Felsband, Stollenmund, Seitenstrecke, Schacht unten und oben,
+    /// Kaverne, Tür des Lagers).
+    #[test]
+    fn bergwerk_spawn_stands_and_air_joins_are_open() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/bergwerk.ron");
+        let m = Map::load(&path).unwrap();
+        let cam = m.start_camera();
+        let feet = cam.position - Vec3::Y * EYE_HEIGHT_M;
+        let world = crate::bake::bake(&m);
+        let mut p = crate::player::Player::new(feet);
+        for _ in 0..60 {
+            p.tick(&world, &crate::player::PlayerInput::default(), crate::player::TICK);
+        }
+        assert!(p.on_ground, "Spawn schwebt oder fällt");
+        assert!((p.position.y - feet.y).abs() < 0.1, "Spawn {feet} -> {}", p.position);
+        let mut s = crate::world::Sampler::new(&world);
+        for p in [
+            Vec3::new(48.0, 26.5, 65.0),
+            Vec3::new(40.0, 19.0, 40.0),
+            Vec3::new(40.0, 26.5, 37.0),
+            Vec3::new(30.0, 12.0, 40.5),
+            Vec3::new(31.5, 11.5, 20.0),
+            Vec3::new(30.0, 13.5, 22.0),
+            Vec3::new(30.0, 26.5, 22.0),
+            Vec3::new(46.5, 11.5, 20.0),
+            Vec3::new(16.0, 11.0, 71.6),
+        ] {
+            assert!(s.sample(p) > 0.3, "Fläche mit Abstand {} bei {p}", s.sample(p));
+        }
+    }
 }

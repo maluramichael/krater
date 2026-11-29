@@ -516,15 +516,65 @@ mod tests {
         assert!(after > before, "Symbol über der vollen Kiste fehlt");
     }
 
-    fn quarry_map() -> crate::map::Map {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../maps/steinbruch.ron");
+    /// Krater als (Mitte, Grundradius).
+    type Craters = &'static [([f32; 3], f32)];
+
+    fn load_map(file: &str) -> crate::map::Map {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../maps")
+            .join(file);
         crate::map::Map::load(&path).unwrap()
     }
 
-    fn quarry() -> Game {
-        let map = quarry_map();
+    /// Spiel auf einer Karte aus `maps/`, ohne Entities.
+    fn game_on(map: &crate::map::Map) -> Game {
         let feet = map.start_camera().position - Vec3::Y * crate::map::EYE_HEIGHT_M;
-        Game::new(crate::bake::bake(&map), Player::new(feet))
+        Game::new(crate::bake::bake(map), Player::new(feet))
+    }
+
+    fn quarry_map() -> crate::map::Map {
+        load_map("steinbruch.ron")
+    }
+
+    fn quarry() -> Game {
+        game_on(&quarry_map())
+    }
+
+    /// Bergwerk (K-23): Fördergerüst (zwei Krater an den Beinpaaren), Erzsilo und Funkmast (je ein
+    /// Krater am Fuß) stürzen als Trümmer ein und zählen als zerstört. Das Sprengstofflager fällt durch
+    /// seine eigenen Fässer, wenn ein Krater drinnen (Rakete durch die Tür) sie zündet.
+    #[test]
+    fn bergwerk_targets_fall() {
+        let map = load_map("bergwerk.ron");
+        let mut g = game_on(&map).with_entities(&map.entities);
+        let names: Vec<&str> = g.objectives.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["FÖRDERGERÜST", "ERZSILO", "FUNKMAST", "SPRENGSTOFFLAGER"]);
+        // Fässer aus dem Weg, außer denen im Lager: Es soll nur fallen, was gezielt gesprengt wird.
+        g.barrels
+            .retain(|b| (b.position.x - 16.0).abs() < 3.0 && (b.position.z - 69.5).abs() < 2.0);
+        assert_eq!(g.barrels.len(), 4);
+        let cases: [(usize, Craters); 3] = [
+            (0, &[([30.0, 26.5, 20.4], 2.5), ([30.0, 26.5, 23.6], 2.5)]),
+            (1, &[([60.0, 10.5, 60.0], 2.5)]),
+            (2, &[([75.0, 26.4, 25.0], 2.0)]),
+        ];
+        for (i, (target, craters)) in cases.into_iter().enumerate() {
+            let before = g.debris.len();
+            for (k, &(at, r)) in craters.iter().enumerate() {
+                g.carve(Vec3::from(at), r, 100 + (i * 10 + k) as u32);
+            }
+            let o = &g.objectives[target];
+            assert!(o.destroyed, "{} bei {:.2}", o.name, o.progress());
+            assert!(g.debris.len() > before, "{}: kein Trümmerkörper", o.name);
+        }
+        g.carve(Vec3::new(16.0, 11.0, 70.8), 1.5, 200);
+        for _ in 0..(3.0 / TICK) as usize {
+            g.tick(&GameInput::default(), None);
+        }
+        assert!(g.barrels.is_empty(), "Fässer im Lager nicht hochgegangen");
+        let o = &g.objectives[3];
+        assert!(o.destroyed, "{} bei {:.2}", o.name, o.progress());
+        assert!(g.finished.is_some());
     }
 
     /// Mit Bestzeit zeigt das HUD eine Zeile mehr (K-19).
@@ -610,8 +660,6 @@ mod tests {
     /// wenn ihre Stützen weg sind. Ohne Fässer, damit nur die gezielten Krater zählen.
     #[test]
     fn quarry_structures_collapse_when_their_supports_go() {
-        /// Krater als (Mitte, Grundradius).
-        type Craters = &'static [([f32; 3], f32)];
         // (Name, Krater nacheinander, mindestens so viele Voxel im Trümmer)
         let cases: [(&str, Craters, usize); 3] = [
             ("Schornstein", &[([62.0, 16.6, 27.0], 2.5)], 700),

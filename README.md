@@ -33,6 +33,8 @@ target/release/krater          # starts the quarry map (maps/steinbruch.ron)
 target/release/krater --demo   # 30 s scripted run with frame time stats, screenshots go to demo/
 ```
 
+A second map, a mine with a headframe, an ore silo, a radio mast and an explosives depot: `target/release/krater maps/bergwerk.ron`.
+
 More options (other maps, headless screenshots with `--shot`, a benchmark): `krater --help`.
 
 ## Controls
