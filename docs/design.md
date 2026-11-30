@@ -107,7 +107,7 @@ Stand K-21. Die Engine liegt in `crates/krater-engine`, das Binary `crates/krate
 | `noise` | 2D-Wertrauschen mit Oktaven, deterministisch |
 | `terrain` | Testwelt `huegel`: 96 x 32 x 96 m, Hügel aus Rauschen, Erde, Fels, Grundgestein |
 | `testscene` | Testszene `test`: Schachbrettboden plus Würfelgitter |
-| `gpu` | Instanz, Adapter, Device. Ohne Adapter zweiter Versuch mit `force_fallback_adapter`, `KRATER_FORCE_FALLBACK=1` erzwingt ihn |
+| `gpu` | Instanz, Adapter, Device. Texturgröße vom Adapter (`downlevel_defaults` erlaubt nur 2048, ein breites Fenster brach damit ab), Surface höchstens so groß. Ohne Adapter zweiter Versuch mit `force_fallback_adapter`, `KRATER_FORCE_FALLBACK=1` erzwingt ihn |
 | `assets` | Palette und Texturen aus `assets/` laden (`KRATER_ASSETS` überschreibt den Ordner) |
 | `lighting` | Umgebungslicht, Sonne, Punktlichter, Nebel einer Szene |
 | `scene` | Darstellbare Szene: Meshes, Licht, Startkamera |

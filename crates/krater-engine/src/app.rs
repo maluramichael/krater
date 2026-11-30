@@ -155,7 +155,11 @@ impl State {
             .or_else(|| caps.formats.first().copied())
             .ok_or("Surface passt zu keinem Format des Adapters")?;
         let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(
+                &gpu.adapter,
+                fit(&gpu.device, size.width),
+                fit(&gpu.device, size.height),
+            )
             .ok_or("Surface wird vom Adapter nicht unterstützt")?;
         config.format = format;
         config.present_mode = if options.vsync {
@@ -280,8 +284,8 @@ impl State {
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
         if size.width > 0 && size.height > 0 {
-            self.config.width = size.width;
-            self.config.height = size.height;
+            self.config.width = fit(&self.gpu.device, size.width);
+            self.config.height = fit(&self.gpu.device, size.height);
             self.surface.configure(&self.gpu.device, &self.config);
         }
     }
@@ -657,4 +661,11 @@ impl ApplicationHandler for App {
             state.window.request_redraw();
         }
     }
+}
+
+/// Fensterseite für die Surface: mindestens 1, höchstens die größte Texturseite des Devices. Ist das
+/// Fenster größer (schwacher Adapter, Software-Fallback), skaliert das System das Bild, statt dass
+/// `Surface::configure` abbricht.
+fn fit(device: &wgpu::Device, side: u32) -> u32 {
+    side.clamp(1, device.limits().max_texture_dimension_2d)
 }

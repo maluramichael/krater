@@ -42,7 +42,8 @@ impl Gpu {
         );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("krater"),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            // Texturgröße vom Adapter: `downlevel_defaults` erlaubt nur 2048, ein breites Fenster braucht mehr.
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
         }))
         .map_err(|e| GpuError(format!("Device konnte nicht geöffnet werden: {e}")))?;
