@@ -3,6 +3,7 @@
 <!-- links:start -->
 [![Support me on Ko-fi](https://malura.de/assets/badge/kofi.svg)](https://malura.de/go/kofi?ref=krater)
 [![Check out my page](https://malura.de/assets/badge/malura.svg)](https://malura.de/go/site?ref=krater)
+[![Join the Discord](https://malura.de/assets/badge/discord.svg)](https://malura.de/go/discord?ref=krater)
 <!-- links:end -->
 
 **A small retro first-person shooter demo where every explosion leaves a hole in the world.**
@@ -36,6 +37,9 @@ target/release/krater --demo   # 30 s scripted run with frame time stats, screen
 A second map, a mine with a headframe, an ore silo, a radio mast and an explosives depot: `target/release/krater maps/bergwerk.ron`.
 
 More options (other maps, headless screenshots with `--shot`, a benchmark): `krater --help`.
+
+Bugs, questions, ideas: come to the [Discord](https://malura.de/go/discord?ref=krater).
+
 
 ## Controls
 
